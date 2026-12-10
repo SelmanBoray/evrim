@@ -9,8 +9,10 @@ silinir. Birkaç düzine nesil sonra yürüyüş, tırıs ve sürünme kendiliğ
 Python, genetik algoritma, küçük bir sinir ağı ve [pymunk](https://www.pymunk.org/)
 (Chipmunk2D) fizik motoru; makine öğrenmesi kütüphanesi ve elle yazılmış yürüyüş yok.
 
-![Evrimleşmiş insansı şampiyon, kare kare](docs/insansi-yuruyus.png)
-*Evrimleşmiş bir insansı şampiyon: sırayla adım atan, dik yürüyüş. Kodda hiçbir yürüme kuralı yok.*
+![15 saniyede 26 metre yürüyen evrimleşmiş insansı](docs/yuruyus.gif)
+*Oyunun ekran kaydı, piste kırpılmış: bir insansı koşusunun tüm zamanların şampiyonu
+(123. nesilde evrimleşti) R tuşuyla tekrar oynatılıyor; başlangıç çizgisinden 26.3 m'lik
+rekor bayrağına kadar. Kodda adım atmayı tarif eden hiçbir şey yok.*
 
 ![Bir kanguru koşusunda izleme ekranı](docs/izleme.png)
 *İzleme ekranı, bir kanguru koşusunun 35. nesli: bütün popülasyon yan yana koşar; sağ

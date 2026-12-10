@@ -1,21 +1,23 @@
 # EVRİM: creatures that teach themselves to walk
 *[Türkçe](README.tr.md)*
 
+![An evolved humanoid walking 26 metres in 15 seconds](docs/yuruyus.gif)
+*Screen recording of the game, cropped to the track: the all-time champion of a humanoid run
+(evolved in generation 123) replayed with the R key, from the start line to its 26.3 m
+record flag. Nothing in the code describes a step.*
+
 Nobody tells these creatures how to walk. Each one starts with a randomly wired
 neural network for a brain and a body made of real physics: capsule limbs with mass,
 joint limits and muscles of limited strength. The ones that get furthest in 15 seconds
-pass their brains on; the rest disappear. A few dozen generations later, walking,
-trotting and crawling show up on their own.
+pass their brains on; the rest disappear. Over tens to a hundred-odd generations,
+walking, trotting and crawling show up on their own.
 
 *Evrim* is Turkish for "evolution". Python, a genetic algorithm, a small neural network
 and the [pymunk](https://www.pymunk.org/) (Chipmunk2D) physics engine; no machine learning
 library and no hand-written gait.
 
-![An evolved humanoid champion walking, frame by frame](docs/insansi-yuruyus.png)
-*An evolved humanoid champion taking alternating steps, upright. No walking rule exists anywhere in the code.*
-
 ![The watch screen during a kangaroo run](docs/izleme.png)
-*The watch screen, generation 35 of a kangaroo run: the whole population runs side by side,
+*The watch screen, generation 35 of a kangaroo run: the whole population runs side by side;
 the right panel shows the progress graph, the live brain of the selected creature, the
 leaderboard and a chronicle of milestones. (The interface text is in Turkish.)*
 
