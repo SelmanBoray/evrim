@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+# crates/app gelince kendiliğinden üye olur. `cargo run --release` ekranı açsın diye o zaman
+# default-members = ["crates/app"] yapılır.
+members = ["crates/*"]
+default-members = ["crates/core"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+evrim-kontrat = { path = "crates/kontrat" }
+evrim-core = { path = "crates/core" }
+
+[profile.release]
+codegen-units = 4
+lto = "thin"
+# Hata olursa iş parçacığı düşer, süreç değil; bu yüzden panic = unwind (varsayılan) kalır.
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

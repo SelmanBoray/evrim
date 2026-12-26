@@ -1,0 +1,59 @@
+<mujoco model="dort">
+  <!-- Yer tutucu dört ayaklı: gövde dosyaları gelmeden sınama ve ölçüm içindir. -->
+  <compiler angle="radian"/>
+  <option timestep="0.004166667" integrator="implicitfast" iterations="6" ls_iterations="10"/>
+  <default>
+    <joint armature="0.01" damping="0.6"/>
+    <geom contype="0" conaffinity="1" condim="3" friction="0.9" density="900"/>
+    <default class="kalca"><position kp="60" kv="2" ctrlrange="-0.7 0.7" forcerange="-45 45"/></default>
+    <default class="acik"><position kp="60" kv="2" ctrlrange="-0.4 0.4" forcerange="-35 35"/></default>
+    <default class="diz"><position kp="60" kv="2" ctrlrange="-0.3 1.3" forcerange="-45 45"/></default>
+  </default>
+  <custom><text name="govde:baslik" data="Dört Ayaklı (taslak)"/><text name="govde:tanitim" data="Yer tutucu gövde."/></custom>
+  <worldbody>
+    <geom name="zemin" type="plane" size="0 0 1" contype="1" conaffinity="0"/>
+    <body name="govde" pos="0 0 0.52">
+      <freejoint name="kok"/>
+      <geom name="govde" type="capsule" fromto="-0.28 0 0 0.28 0 0" size="0.09"/>
+      <body name="uyluk_on_sol" pos="0.26 0.1 0">
+        <joint name="acma_on_sol" axis="1 0 0" range="-0.4 0.4"/><joint name="kalca_on_sol" axis="0 -1 0" range="-0.7 0.7"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.24" size="0.035"/>
+        <body name="baldir_on_sol" pos="0 0 -0.24">
+          <joint name="diz_on_sol" axis="0 1 0" range="-0.3 1.3"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.23" size="0.027"/><geom type="sphere" pos="0 0 -0.235" size="0.035"/>
+          <site name="ayak_on_sol" pos="0 0 -0.235" size="0.05"/>
+        </body>
+      </body>
+      <body name="uyluk_on_sag" pos="0.26 -0.1 0">
+        <joint name="acma_on_sag" axis="-1 0 0" range="-0.4 0.4"/><joint name="kalca_on_sag" axis="0 -1 0" range="-0.7 0.7"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.24" size="0.035"/>
+        <body name="baldir_on_sag" pos="0 0 -0.24">
+          <joint name="diz_on_sag" axis="0 1 0" range="-0.3 1.3"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.23" size="0.027"/><geom type="sphere" pos="0 0 -0.235" size="0.035"/>
+          <site name="ayak_on_sag" pos="0 0 -0.235" size="0.05"/>
+        </body>
+      </body>
+      <body name="uyluk_arka_sol" pos="-0.26 0.1 0">
+        <joint name="acma_arka_sol" axis="1 0 0" range="-0.4 0.4"/><joint name="kalca_arka_sol" axis="0 -1 0" range="-0.7 0.7"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.24" size="0.035"/>
+        <body name="baldir_arka_sol" pos="0 0 -0.24">
+          <joint name="diz_arka_sol" axis="0 1 0" range="-0.3 1.3"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.23" size="0.027"/><geom type="sphere" pos="0 0 -0.235" size="0.035"/>
+          <site name="ayak_arka_sol" pos="0 0 -0.235" size="0.05"/>
+        </body>
+      </body>
+      <body name="uyluk_arka_sag" pos="-0.26 -0.1 0">
+        <joint name="acma_arka_sag" axis="-1 0 0" range="-0.4 0.4"/><joint name="kalca_arka_sag" axis="0 -1 0" range="-0.7 0.7"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.24" size="0.035"/>
+        <body name="baldir_arka_sag" pos="0 0 -0.24">
+          <joint name="diz_arka_sag" axis="0 1 0" range="-0.3 1.3"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.23" size="0.027"/><geom type="sphere" pos="0 0 -0.235" size="0.035"/>
+          <site name="ayak_arka_sag" pos="0 0 -0.235" size="0.05"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator><position class="acik" name="acma_on_sol" joint="acma_on_sol"/><position class="acik" name="acma_on_sag" joint="acma_on_sag"/><position class="kalca" name="kalca_on_sol" joint="kalca_on_sol"/><position class="kalca" name="kalca_on_sag" joint="kalca_on_sag"/><position class="diz" name="diz_on_sol" joint="diz_on_sol"/><position class="diz" name="diz_on_sag" joint="diz_on_sag"/><position class="acik" name="acma_arka_sol" joint="acma_arka_sol"/><position class="acik" name="acma_arka_sag" joint="acma_arka_sag"/><position class="kalca" name="kalca_arka_sol" joint="kalca_arka_sol"/><position class="kalca" name="kalca_arka_sag" joint="kalca_arka_sag"/><position class="diz" name="diz_arka_sol" joint="diz_arka_sol"/><position class="diz" name="diz_arka_sag" joint="diz_arka_sag"/></actuator>
+  <sensor><touch name="ayak_on_sol" site="ayak_on_sol"/><touch name="ayak_on_sag" site="ayak_on_sag"/><touch name="ayak_arka_sol" site="ayak_arka_sol"/><touch name="ayak_arka_sag" site="ayak_arka_sag"/></sensor>
+  <keyframe><key name="ayakta" qpos="0 0 0.50 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0" ctrl="0 0 0 0 0 0 0 0 0 0 0 0"/></keyframe>
+</mujoco>

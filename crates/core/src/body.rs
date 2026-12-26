@@ -1,0 +1,171 @@
+//! Gövde: MJCF dosyasından model, kas/algı tablosu, beyin düzeni ve ekranın istediği tanım.
+//! Gövdeye özel kod yoktur; adlandırma ve ayna kuralları bodies/ dosyalarının ortak sözleşmesidir
+//! (`_sol`/`_sag` çiftleri, kas adı = eklem adı, orta eklemde x/z ekseni aynada işaret değiştirir).
+use crate::brain::{Layout, RING, TICK_MS};
+use crate::mj::{self, Data, Model};
+use crate::rng::Rng;
+use evrim_kontrat::{BodyInfo, Ground, Group, Joint, Part, Pose, Shape, Side, Skill};
+use std::sync::Arc;
+
+pub const CTRL_DT: f64 = 1.0 / 60.0;
+include!(concat!(env!("OUT_DIR"), "/bodies.rs"));
+const STAND_IN: &str = include_str!("../tests/dort.xml");
+
+/// (anahtar, başlık, ara nöron, sıçrayan mı): gövdeye özgü her şey bu küçük tablodadır.
+const TABLE: [(&str, &str, usize, bool); 5] = [
+    ("insansi", "İnsansı", 12, false), ("raptor", "Raptor", 12, false), ("dortayakli", "Dört Ayaklı", 12, false),
+    ("kanguru", "Kanguru", 12, true), ("tirtil", "Tırtıl", 12, false),
+];
+
+pub struct Motor { pub name: String, pub qadr: usize, pub rest: f64, pub lo: f64, pub hi: f64, pub peak: [f64; 2], /** nöron(lar): ikincisi varsa karşı yöne çeker */ pub out: (usize, Option<usize>) }
+
+pub struct Body {
+    pub key: String, pub xml: String, pub model: Arc<Model>, pub info: BodyInfo, pub layout: Layout, pub ground: Ground,
+    pub motors: Vec<Motor>, pub root: usize, pub hops: bool,
+    pub rest: Vec<f64>, pub height: f64, pub mass: f64, pub substeps: usize,
+    /// Dokunma algıları: (sensör adresi, site, yan).
+    pub touch: Vec<(usize, usize, Side)>,
+}
+/// Gövdenin durum algıları; true: ayna yansımasında işaret değiştirir. Her biri + ve - iki kanaldır.
+const TRUNK: [(&str, bool); 10] = [("öne eğim", false), ("yana eğim", true), ("yön", true), ("ileri hız", false), ("yan hız", true),
+    ("dikey hız", false), ("yalpa hızı", true), ("yunus hızı", false), ("dönüş hızı", true), ("yükseklik", false)];
+
+fn side(name: &str) -> Side { if name.ends_with("_sol") { Side::Left } else if name.ends_with("_sag") { Side::Right } else { Side::Middle } }
+fn twin_name(n: &str) -> String {
+    n.strip_suffix("_sol").map(|s| format!("{s}_sag")).or(n.strip_suffix("_sag").map(|s| format!("{s}_sol"))).unwrap_or(n.into())
+}
+fn v3(a: &[f64]) -> [f32; 3] { [a[0] as f32, a[1] as f32, a[2] as f32] }
+fn v4(a: &[f64]) -> [f32; 4] { [a[0] as f32, a[1] as f32, a[2] as f32, a[3] as f32] }
+
+/// Bozuk zemin: düz zeminin üstüne alçak kutular. Tohum aynıysa zemin aynıdır.
+fn blocks(seed: u64) -> Vec<(Pose, [f32; 3])> {
+    let mut r = Rng::of(seed, 77, 0);
+    (0..90).map(|i| {
+        let (h, a) = (r.range(0.004, 0.03), r.range(-0.5, 0.5));
+        let pos = [1.0 + i as f32 * 0.2 + r.range(-0.1, 0.1) as f32, r.range(-1.6, 1.6) as f32, 0.0];
+        (Pose { pos, quat: [(a / 2.0).cos() as f32, 0.0, 0.0, (a / 2.0).sin() as f32] }, [r.range(0.1, 0.35) as f32, r.range(0.2, 0.6) as f32, h as f32])
+    }).collect()
+}
+
+/// Kullanılabilir gövdeler, tablo sırasıyla. Hiç dosya yoksa yer tutucu.
+pub fn all(rough: bool) -> Vec<Body> {
+    let mut v: Vec<Body> = TABLE.iter().filter_map(|t| {
+        let xml = FILES.iter().find(|f| f.0 == t.0)?.1;
+        Body::load(t.0, xml, rough).map_err(|e| eprintln!("{} gövdesi açılamadı: {e}", t.0)).ok()
+    }).collect();
+    if v.is_empty() { v.push(stand_in(rough)); }
+    v
+}
+pub fn stand_in(rough: bool) -> Body { Body::load("dort", STAND_IN, rough).expect("yer tutucu gövde") }
+
+impl Body {
+    pub fn load(key: &str, xml: &str, rough: bool) -> Result<Body, String> {
+        let ground = Ground { blocks: if rough { blocks(1) } else { vec![] }, ..Ground::default() };
+        let extra: String = ground.blocks.iter().map(|(p, h)| format!(
+            "<geom type=\"box\" pos=\"{} {} {}\" quat=\"{} {} {} {}\" size=\"{} {} {}\" contype=\"1\" conaffinity=\"0\"/>",
+            p.pos[0], p.pos[1], p.pos[2], p.quat[0], p.quat[1], p.quat[2], p.quat[3], h[0], h[1], h[2])).collect();
+        let full = xml.replacen("</worldbody>", &format!("{extra}</worldbody>"), 1);
+        let mut m = Model::load(&[("govde.xml", &full)])?;
+        // Adım, dosyanın istediğinden uzun olmaz: 5 ms'lik gövde 5,56 ms ile koşunca fizik patlayabiliyor.
+        let substeps = ((CTRL_DT / m.timestep() - 1e-3).ceil() as usize).max(1);
+        m.set_timestep(CTRL_DT / substeps as f64);
+        let m = Arc::new(m);
+        let (_, title, inter, hops) = TABLE.into_iter().find(|t| t.0 == key).unwrap_or(("", key, 12, false));
+        let root_joint = (0..m.njnt).find(|j| m.jnt_type()[*j] == 0).ok_or("serbest eklem yok")?;
+        let root = m.jnt_body()[root_joint] as usize;
+        if m.jnt_qadr()[root_joint] != 0 || m.nkey == 0 { return Err("serbest eklem ilk değil ya da anahtar poz yok".into()); }
+        let (rest, hold) = m.key(0);
+
+        // kaslar ve motor nöronları
+        let (mut motors, mut joints, mut twin_out) = (vec![], vec![], vec![]);
+        let names: Vec<String> = (0..m.nu).map(|a| m.name(mj::OBJ_ACTUATOR, a).to_string()).collect();
+        let mut signs = vec![];                                   // orta eklem aynada işaret değiştirir mi
+        for a in 0..m.nu {
+            let j = m.act_trnid()[a * 2] as usize;
+            let flips = side(&names[a]) == Side::Middle && m.jnt_axis()[j * 3 + 1].abs() <= 0.5;
+            let n = twin_out.len();
+            twin_out.push(names.iter().position(|x| *x == twin_name(&names[a])).ok_or(format!("{} eşsiz", names[a]))?);   // önce kas dizini
+            if flips { twin_out.push(usize::MAX); }
+            signs.push(flips);
+            let (lo, hi) = (m.act_ctrlrange()[a * 2], m.act_ctrlrange()[a * 2 + 1]);
+            let peak = [m.act_forcerange()[a * 2], m.act_forcerange()[a * 2 + 1]];
+            motors.push(Motor { name: names[a].clone(), qadr: m.jnt_qadr()[j] as usize, rest: hold[a].clamp(lo, hi), lo, hi, peak, out: (n, flips.then_some(n + 1)) });
+            joints.push(Joint { title: m.text(&format!("eklem:{}", names[a])).unwrap_or(names[a].clone()), name: names[a].clone(), side: side(&names[a]),
+                part: m.jnt_body()[j] as usize - 1, range: [lo as f32, hi as f32], torque: peak[0].abs().max(peak[1].abs()) as f32 });
+        }
+        for mo in &motors {                                       // kas dizininden nöron dizinine
+            match mo.out { (n, None) => twin_out[n] = motors[twin_out[n]].out.0, (n, Some(k)) => { twin_out[n] = k; twin_out[k] = n; } }
+        }
+
+        // algılar: gövde, eklemler (ikişer kanal), dokunma
+        let mut twin_in: Vec<usize> = vec![];
+        for (_, flips) in TRUNK { let n = twin_in.len(); twin_in.extend(if flips { [n + 1, n] } else { [n, n + 1] }); }
+        let base = twin_in.len();
+        for (a, name) in names.iter().enumerate() {
+            let t = base + 2 * names.iter().position(|x| *x == twin_name(name)).unwrap();
+            twin_in.extend(if signs[a] { [t + 1, t] } else { [t, t + 1] });
+        }
+        let sensors: Vec<usize> = (0..m.nsensor).filter(|s| m.sensor_type()[*s] == 0).collect();
+        let sname: Vec<String> = sensors.iter().map(|s| m.name(mj::OBJ_SENSOR, *s).to_string()).collect();
+        let base = twin_in.len();
+        for n in &sname { twin_in.push(base + sname.iter().position(|x| *x == twin_name(n)).ok_or(format!("{n} eşsiz"))?); }
+        let touch = sensors.iter().zip(&sname).map(|(s, n)| (m.sensor_adr()[*s] as usize, m.sensor_obj()[*s] as usize, side(n))).collect();
+        let layout = Layout::new(&twin_in, &twin_out, inter);
+
+        let parts = (1..m.nbody).map(|b| Part {
+            name: m.name(mj::OBJ_BODY, b).into(), parent: (m.body_parent()[b] > 0).then(|| m.body_parent()[b] as usize - 1), side: side(m.name(mj::OBJ_BODY, b)),
+            rest: Pose { pos: v3(&m.body_pos()[b * 3..]), quat: v4(&m.body_quat()[b * 4..]) }, mass: m.body_mass()[b] as f32,
+            shapes: (0..m.ngeom).filter(|g| m.geom_body()[*g] as usize == b).filter_map(|g| {
+                let s = v3(&m.geom_size()[g * 3..]);
+                let shape = match m.geom_type()[g] {
+                    2 => Shape::Sphere { r: s[0] }, 3 => Shape::Capsule { r: s[0], half: s[1] }, 4 => Shape::Ellipsoid { radii: s },
+                    5 => Shape::Cylinder { r: s[0], half: s[1] }, 6 => Shape::Box { half: s }, _ => return None,
+                };
+                Some((shape, Pose { pos: v3(&m.geom_pos()[g * 3..]), quat: v4(&m.geom_quat()[g * 4..]) }))
+            }).collect(),
+        }).collect();
+        let (ni, group) = (layout.n_in, |t: &str, start, len| Group { title: t.into(), start, len });
+        let info = BodyInfo {
+            key: key.into(), title: m.text("govde:baslik").unwrap_or(title.into()), blurb: m.text("govde:tanitim").unwrap_or_default(), parts, joints,
+            contacts: sname.iter().map(|n| m.text(&format!("temas:{n}")).unwrap_or(n.clone())).collect(),
+            skills: vec![Skill { key: "yuru".into(), title: "Yürüme".into(), blurb: "İki yandaki ayaklarıyla adım adım ilerler; düşerek ya da uçarak alınan yol sayılmaz.".into(), unit: "m".into() }],
+            inputs: ni, neurons: layout.neurons(), tick_ms: TICK_MS as f32,
+            groups: vec![group("Denge", 0, 20), group("Eklem", 20, 2 * m.nu), group("Dokunma", 20 + 2 * m.nu, sname.len()),
+                group("Tempo", ni, 1), group("Halka", ni + 1, RING), group("Ara", ni + 1 + RING, layout.inter), group("Motor", ni + layout.n_hid(), layout.n_out)],
+        };
+        let (rest, height, mass) = (rest.to_vec(), rest[2], m.body_mass().iter().sum());
+        Ok(Body { key: key.into(), xml: full, info, layout, ground, motors, root, hops, rest, height, mass, substeps, touch, model: m })
+    }
+
+    /// Algı şiddetleri, 0..1. Yalnız yaratığın kendi bedeninden ölçülebilenler; yön pusuladır.
+    pub fn sense(&self, d: &Data, x: &mut Vec<f64>) {
+        x.clear();
+        let mut both = |v: f64| { x.push(v.max(0.0)); x.push((-v).max(0.0)); };
+        let (q, v) = (d.qpos(), d.qvel());
+        let f = frame(&q[3..7]);
+        let (c, s) = (f.yaw.cos(), f.yaw.sin());
+        let scale = (9.81 * self.height).sqrt();                  // hız ölçeği: sarkaç hızı
+        for v in [f.pitch / 0.5, f.roll / 0.5, f.yaw / 0.6, (c * v[0] + s * v[1]) / scale, (c * v[1] - s * v[0]) / (0.4 * scale), v[2] / (0.5 * scale),
+            v[3] / 4.0, v[4] / 4.0, v[5] / 4.0, (q[2] / self.height - 1.0) / 0.25] { both(v); }
+        for m in &self.motors { let a = q[m.qadr] - m.rest; both(a / if a > 0.0 { (m.hi - m.rest).max(0.2) } else { (m.rest - m.lo).max(0.2) }); }
+        let weight = self.mass * 9.81;
+        for t in &self.touch { x.push((d.sensors()[t.0] / weight).max(0.0).sqrt()); }
+    }
+    /// Beyin çıkışı -> kas hedefi. command: -1..1, 0 dinlenme duruşu.
+    pub fn drive(&self, out: &[f64], ctrl: &mut [f64], command: &mut [f32]) {
+        for (i, m) in self.motors.iter().enumerate() {
+            let u = match m.out { (a, None) => out[a], (a, Some(b)) => 0.5 * (out[a] - out[b]) };
+            command[i] = u as f32;
+            ctrl[i] = m.rest + u * if u > 0.0 { m.hi - m.rest } else { m.rest - m.lo };
+        }
+    }
+}
+
+pub struct Frame { pub yaw: f64, /** + öne */ pub pitch: f64, /** + sağa (x ekseni çevresinde) */ pub roll: f64, /** gövdenin yukarı ekseni, dünyada */ pub up: [f64; 3] }
+pub fn frame(q: &[f64]) -> Frame {
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    let up = [2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)];
+    let yaw = (2.0 * (x * y + w * z)).atan2(1.0 - 2.0 * (y * y + z * z));
+    let (c, s) = (yaw.cos(), yaw.sin());
+    Frame { yaw, pitch: (c * up[0] + s * up[1]).atan2(up[2]), roll: (s * up[0] - c * up[1]).atan2(up[2]), up }
+}

@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Tırtıl: 1,1 m boyunda, 12 kg, sekiz halkalı dev tırtıl; her halkanın altında bir çift küt ayak var.
+  Gerçek tırtıl birkaç gramdır; bu gövde aynı biçimin büyütülmüşüdür, kütle ve torklar tasarım seçimidir.
+  14 kas: her boğumda bir dikey, bir yatay. Artı yön: dikeyde ön uç aşağı, yatayda arka uç sağa döner.
+-->
+<mujoco model="tirtil">
+  <compiler angle="radian" autolimits="true" inertiafromgeom="auto"/>
+  <option timestep="0.005" integrator="implicitfast" solver="Newton" iterations="30" ls_iterations="20" cone="pyramidal"/>
+  <default>
+    <default class="temas"><geom group="0" contype="0" conaffinity="1" condim="3" priority="1" friction="1 0.005 0.0001" solref="0.01 1" rgba="0.80 0.62 0.50 1"/></default>
+    <default class="gorsel"><geom group="1" contype="0" conaffinity="0" rgba="0.86 0.70 0.58 1"/></default>
+    <default class="dokunma"><site type="box" group="4" rgba="0.2 0.8 0.3 0.3"/></default>
+  </default>
+
+  <!-- Türkçe başlıklar: govde:, parca:<cisim>, eklem:<eklem>, temas:<algılayıcı> -->
+  <custom>
+    <text name="govde:baslik" data="Tırtıl"/>
+    <text name="govde:tanitim" data="Boğum boğum dalgalanarak ilerleyen sekiz halkalı dev tırtıl."/>
+    <text name="parca:bas" data="Baş"/>
+    <text name="parca:halka1" data="1. halka"/>
+    <text name="parca:halka2" data="2. halka"/>
+    <text name="parca:halka3" data="3. halka"/>
+    <text name="parca:halka4" data="4. halka"/>
+    <text name="parca:halka5" data="5. halka"/>
+    <text name="parca:halka6" data="6. halka"/>
+    <text name="parca:halka7" data="7. halka"/>
+    <text name="eklem:yana1" data="1. boğum sağa-sola"/>
+    <text name="eklem:dikey1" data="1. boğum yukarı-aşağı"/>
+    <text name="eklem:yana2" data="2. boğum sağa-sola"/>
+    <text name="eklem:dikey2" data="2. boğum yukarı-aşağı"/>
+    <text name="eklem:yana3" data="3. boğum sağa-sola"/>
+    <text name="eklem:dikey3" data="3. boğum yukarı-aşağı"/>
+    <text name="eklem:yana4" data="4. boğum sağa-sola"/>
+    <text name="eklem:dikey4" data="4. boğum yukarı-aşağı"/>
+    <text name="eklem:yana5" data="5. boğum sağa-sola"/>
+    <text name="eklem:dikey5" data="5. boğum yukarı-aşağı"/>
+    <text name="eklem:yana6" data="6. boğum sağa-sola"/>
+    <text name="eklem:dikey6" data="6. boğum yukarı-aşağı"/>
+    <text name="eklem:yana7" data="7. boğum sağa-sola"/>
+    <text name="eklem:dikey7" data="7. boğum yukarı-aşağı"/>
+    <text name="temas:ayak0_sol" data="Sol 1. ayak"/>
+    <text name="temas:ayak0_sag" data="Sağ 1. ayak"/>
+    <text name="temas:ayak1_sol" data="Sol 2. ayak"/>
+    <text name="temas:ayak1_sag" data="Sağ 2. ayak"/>
+    <text name="temas:ayak2_sol" data="Sol 3. ayak"/>
+    <text name="temas:ayak2_sag" data="Sağ 3. ayak"/>
+    <text name="temas:ayak3_sol" data="Sol 4. ayak"/>
+    <text name="temas:ayak3_sag" data="Sağ 4. ayak"/>
+    <text name="temas:ayak4_sol" data="Sol 5. ayak"/>
+    <text name="temas:ayak4_sag" data="Sağ 5. ayak"/>
+    <text name="temas:ayak5_sol" data="Sol 6. ayak"/>
+    <text name="temas:ayak5_sag" data="Sağ 6. ayak"/>
+    <text name="temas:ayak6_sol" data="Sol 7. ayak"/>
+    <text name="temas:ayak6_sag" data="Sağ 7. ayak"/>
+    <text name="temas:ayak7_sol" data="Sol 8. ayak"/>
+    <text name="temas:ayak7_sag" data="Sağ 8. ayak"/>
+  </custom>
+
+  <worldbody>
+    <geom name="zemin" type="plane" size="0 0 1" contype="1" conaffinity="0" condim="3" friction="1 0.005 0.0001" rgba="0.55 0.58 0.60 1"/>
+    <!-- Baş halkası: kök cisim -->
+    <body name="bas" pos="0.4725 0 0.115">
+      <freejoint name="kok"/>
+      <geom class="temas" name="govde0" type="capsule" fromto="0.028 0 0 -0.028 0 0" size="0.0658" mass="0.49502"/>
+      <geom class="gorsel" type="ellipsoid" pos="0 0 0.004" size="0.081 0.0756 0.0735" mass="0.47736"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.058 0 -0.004" size="0.052 0.058 0.056" mass="0.17913"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.092 0.028 0.018" size="0.015 0.014 0.015" mass="0.00067"/>
+      <geom class="gorsel" type="capsule" fromto="0.06 0.02 0.055 0.105 0.042 0.115" size="0.006" mass="0.00049"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.092 -0.028 0.018" size="0.015 0.014 0.015" mass="0.00067"/>
+      <geom class="gorsel" type="capsule" fromto="0.06 -0.02 0.055 0.105 -0.042 0.115" size="0.006" mass="0.00049"/>
+      <geom class="temas" name="ayak0_sol" type="capsule" fromto="0 0.046 -0.05 0 0.055 -0.095" size="0.02" mass="0.02309"/>
+      <geom class="temas" name="ayak0_sag" type="capsule" fromto="0 -0.046 -0.05 0 -0.055 -0.095" size="0.02" mass="0.02309"/>
+      <site class="dokunma" name="ayak0_sol" pos="0 0.055 -0.103" size="0.035 0.035 0.03"/>
+      <site class="dokunma" name="ayak0_sag" pos="0 -0.055 -0.103" size="0.035 0.035 0.03"/>
+      <body name="halka1" pos="-0.0675 0 0">
+        <joint name="yana1" axis="0 0 1" range="-0.55 0.55" damping="2" armature="0.01"/>
+        <joint name="dikey1" axis="0 1 0" range="-0.8 0.8" damping="3.5" armature="0.01"/>
+        <geom class="temas" name="govde1" type="capsule" fromto="-0.0395 0 0 -0.0955 0 0" size="0.07332" mass="0.76078"/>
+        <geom class="gorsel" type="ellipsoid" pos="-0.0675 0 0.004" size="0.081 0.08424 0.0819" mass="0.6858"/>
+        <geom class="temas" name="ayak1_sol" type="capsule" fromto="-0.0675 0.046 -0.05 -0.0675 0.055 -0.095" size="0.02" mass="0.02671"/>
+        <geom class="temas" name="ayak1_sag" type="capsule" fromto="-0.0675 -0.046 -0.05 -0.0675 -0.055 -0.095" size="0.02" mass="0.02671"/>
+        <site class="dokunma" name="ayak1_sol" pos="-0.0675 0.055 -0.103" size="0.035 0.035 0.03"/>
+        <site class="dokunma" name="ayak1_sag" pos="-0.0675 -0.055 -0.103" size="0.035 0.035 0.03"/>
+        <body name="halka2" pos="-0.135 0 0">
+          <joint name="yana2" axis="0 0 1" range="-0.55 0.55" damping="2" armature="0.01"/>
+          <joint name="dikey2" axis="0 1 0" range="-0.8 0.8" damping="3.5" armature="0.01"/>
+          <geom class="temas" name="govde2" type="capsule" fromto="-0.0395 0 0 -0.0955 0 0" size="0.07708" mass="0.82708"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.0675 0 0.004" size="0.081 0.08856 0.0861" mass="0.72202"/>
+          <geom class="temas" name="ayak2_sol" type="capsule" fromto="-0.0675 0.046 -0.05 -0.0675 0.055 -0.095" size="0.02" mass="0.02545"/>
+          <geom class="temas" name="ayak2_sag" type="capsule" fromto="-0.0675 -0.046 -0.05 -0.0675 -0.055 -0.095" size="0.02" mass="0.02545"/>
+          <site class="dokunma" name="ayak2_sol" pos="-0.0675 0.055 -0.103" size="0.035 0.035 0.03"/>
+          <site class="dokunma" name="ayak2_sag" pos="-0.0675 -0.055 -0.103" size="0.035 0.035 0.03"/>
+          <body name="halka3" pos="-0.135 0 0">
+            <joint name="yana3" axis="0 0 1" range="-0.55 0.55" damping="2" armature="0.01"/>
+            <joint name="dikey3" axis="0 1 0" range="-0.8 0.8" damping="3.5" armature="0.01"/>
+            <geom class="temas" name="govde3" type="capsule" fromto="-0.0395 0 0 -0.0955 0 0" size="0.07896" mass="0.88674"/>
+            <geom class="gorsel" type="ellipsoid" pos="-0.0675 0 0.004" size="0.081 0.09072 0.0882" mass="0.76207"/>
+            <geom class="temas" name="ayak3_sol" type="capsule" fromto="-0.0675 0.046 -0.05 -0.0675 0.055 -0.095" size="0.02" mass="0.02559"/>
+            <geom class="temas" name="ayak3_sag" type="capsule" fromto="-0.0675 -0.046 -0.05 -0.0675 -0.055 -0.095" size="0.02" mass="0.02559"/>
+            <site class="dokunma" name="ayak3_sol" pos="-0.0675 0.055 -0.103" size="0.035 0.035 0.03"/>
+            <site class="dokunma" name="ayak3_sag" pos="-0.0675 -0.055 -0.103" size="0.035 0.035 0.03"/>
+            <body name="halka4" pos="-0.135 0 0">
+              <joint name="yana4" axis="0 0 1" range="-0.55 0.55" damping="2" armature="0.01"/>
+              <joint name="dikey4" axis="0 1 0" range="-0.8 0.8" damping="3.5" armature="0.01"/>
+              <geom class="temas" name="govde4" type="capsule" fromto="-0.0395 0 0 -0.0955 0 0" size="0.07896" mass="0.88674"/>
+              <geom class="gorsel" type="ellipsoid" pos="-0.0675 0 0.004" size="0.081 0.09072 0.0882" mass="0.76207"/>
+              <geom class="temas" name="ayak4_sol" type="capsule" fromto="-0.0675 0.046 -0.05 -0.0675 0.055 -0.095" size="0.02" mass="0.02559"/>
+              <geom class="temas" name="ayak4_sag" type="capsule" fromto="-0.0675 -0.046 -0.05 -0.0675 -0.055 -0.095" size="0.02" mass="0.02559"/>
+              <site class="dokunma" name="ayak4_sol" pos="-0.0675 0.055 -0.103" size="0.035 0.035 0.03"/>
+              <site class="dokunma" name="ayak4_sag" pos="-0.0675 -0.055 -0.103" size="0.035 0.035 0.03"/>
+              <body name="halka5" pos="-0.135 0 0">
+                <joint name="yana5" axis="0 0 1" range="-0.55 0.55" damping="2" armature="0.01"/>
+                <joint name="dikey5" axis="0 1 0" range="-0.8 0.8" damping="3.5" armature="0.01"/>
+                <geom class="temas" name="govde5" type="capsule" fromto="-0.0395 0 0 -0.0955 0 0" size="0.07708" mass="0.82708"/>
+                <geom class="gorsel" type="ellipsoid" pos="-0.0675 0 0.004" size="0.081 0.08856 0.0861" mass="0.72202"/>
+                <geom class="temas" name="ayak5_sol" type="capsule" fromto="-0.0675 0.046 -0.05 -0.0675 0.055 -0.095" size="0.02" mass="0.02545"/>
+                <geom class="temas" name="ayak5_sag" type="capsule" fromto="-0.0675 -0.046 -0.05 -0.0675 -0.055 -0.095" size="0.02" mass="0.02545"/>
+                <site class="dokunma" name="ayak5_sol" pos="-0.0675 0.055 -0.103" size="0.035 0.035 0.03"/>
+                <site class="dokunma" name="ayak5_sag" pos="-0.0675 -0.055 -0.103" size="0.035 0.035 0.03"/>
+                <body name="halka6" pos="-0.135 0 0">
+                  <joint name="yana6" axis="0 0 1" range="-0.55 0.55" damping="2" armature="0.01"/>
+                  <joint name="dikey6" axis="0 1 0" range="-0.8 0.8" damping="3.5" armature="0.01"/>
+                  <geom class="temas" name="govde6" type="capsule" fromto="-0.0395 0 0 -0.0955 0 0" size="0.07332" mass="0.76078"/>
+                  <geom class="gorsel" type="ellipsoid" pos="-0.0675 0 0.004" size="0.081 0.08424 0.0819" mass="0.6858"/>
+                  <geom class="temas" name="ayak6_sol" type="capsule" fromto="-0.0675 0.046 -0.05 -0.0675 0.055 -0.095" size="0.02" mass="0.02671"/>
+                  <geom class="temas" name="ayak6_sag" type="capsule" fromto="-0.0675 -0.046 -0.05 -0.0675 -0.055 -0.095" size="0.02" mass="0.02671"/>
+                  <site class="dokunma" name="ayak6_sol" pos="-0.0675 0.055 -0.103" size="0.035 0.035 0.03"/>
+                  <site class="dokunma" name="ayak6_sag" pos="-0.0675 -0.055 -0.103" size="0.035 0.035 0.03"/>
+                  <body name="halka7" pos="-0.135 0 0">
+                    <joint name="yana7" axis="0 0 1" range="-0.55 0.55" damping="2" armature="0.01"/>
+                    <joint name="dikey7" axis="0 1 0" range="-0.8 0.8" damping="3.5" armature="0.01"/>
+                    <geom class="temas" name="govde7" type="capsule" fromto="-0.0395 0 0 -0.0955 0 0" size="0.06392" mass="0.57547"/>
+                    <geom class="gorsel" type="ellipsoid" pos="-0.0675 0 0.004" size="0.081 0.07344 0.0714" mass="0.56479"/>
+                    <geom class="temas" name="ayak7_sol" type="capsule" fromto="-0.0675 0.046 -0.05 -0.0675 0.055 -0.095" size="0.02" mass="0.02895"/>
+                    <geom class="temas" name="ayak7_sag" type="capsule" fromto="-0.0675 -0.046 -0.05 -0.0675 -0.055 -0.095" size="0.02" mass="0.02895"/>
+                    <geom class="gorsel" type="capsule" fromto="-0.1175 0 0.05 -0.1625 0 0.115" size="0.01" mass="0.00184"/>
+                    <site class="dokunma" name="ayak7_sol" pos="-0.0675 0.055 -0.103" size="0.035 0.035 0.03"/>
+                    <site class="dokunma" name="ayak7_sag" pos="-0.0675 -0.055 -0.103" size="0.035 0.035 0.03"/>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- Kendine çarpma yalnız burada sayılan çiftlerde var -->
+  <contact>
+    <pair geom1="govde0" geom2="govde3" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde0" geom2="govde4" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde0" geom2="govde5" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde0" geom2="govde6" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde0" geom2="govde7" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde1" geom2="govde4" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde1" geom2="govde5" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde1" geom2="govde6" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde1" geom2="govde7" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde2" geom2="govde5" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde2" geom2="govde6" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde2" geom2="govde7" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde3" geom2="govde6" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde3" geom2="govde7" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="govde4" geom2="govde7" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+  </contact>
+
+  <!-- Kaslar: ctrl = hedef açı (rad); forcerange = -uzatma, +bükme tork tavanı (N m) -->
+  <actuator>
+    <position name="yana1" joint="yana1" kp="80" kv="4" ctrlrange="-0.55 0.55" forcerange="-12 12"/>
+    <position name="dikey1" joint="dikey1" kp="160" kv="7" ctrlrange="-0.8 0.8" forcerange="-20 20"/>
+    <position name="yana2" joint="yana2" kp="80" kv="4" ctrlrange="-0.55 0.55" forcerange="-12 12"/>
+    <position name="dikey2" joint="dikey2" kp="160" kv="7" ctrlrange="-0.8 0.8" forcerange="-20 20"/>
+    <position name="yana3" joint="yana3" kp="80" kv="4" ctrlrange="-0.55 0.55" forcerange="-12 12"/>
+    <position name="dikey3" joint="dikey3" kp="160" kv="7" ctrlrange="-0.8 0.8" forcerange="-20 20"/>
+    <position name="yana4" joint="yana4" kp="80" kv="4" ctrlrange="-0.55 0.55" forcerange="-12 12"/>
+    <position name="dikey4" joint="dikey4" kp="160" kv="7" ctrlrange="-0.8 0.8" forcerange="-20 20"/>
+    <position name="yana5" joint="yana5" kp="80" kv="4" ctrlrange="-0.55 0.55" forcerange="-12 12"/>
+    <position name="dikey5" joint="dikey5" kp="160" kv="7" ctrlrange="-0.8 0.8" forcerange="-20 20"/>
+    <position name="yana6" joint="yana6" kp="80" kv="4" ctrlrange="-0.55 0.55" forcerange="-12 12"/>
+    <position name="dikey6" joint="dikey6" kp="160" kv="7" ctrlrange="-0.8 0.8" forcerange="-20 20"/>
+    <position name="yana7" joint="yana7" kp="80" kv="4" ctrlrange="-0.55 0.55" forcerange="-12 12"/>
+    <position name="dikey7" joint="dikey7" kp="160" kv="7" ctrlrange="-0.8 0.8" forcerange="-20 20"/>
+  </actuator>
+
+  <sensor>
+    <touch name="ayak0_sol" site="ayak0_sol"/>
+    <touch name="ayak0_sag" site="ayak0_sag"/>
+    <touch name="ayak1_sol" site="ayak1_sol"/>
+    <touch name="ayak1_sag" site="ayak1_sag"/>
+    <touch name="ayak2_sol" site="ayak2_sol"/>
+    <touch name="ayak2_sag" site="ayak2_sag"/>
+    <touch name="ayak3_sol" site="ayak3_sol"/>
+    <touch name="ayak3_sag" site="ayak3_sag"/>
+    <touch name="ayak4_sol" site="ayak4_sol"/>
+    <touch name="ayak4_sag" site="ayak4_sag"/>
+    <touch name="ayak5_sol" site="ayak5_sol"/>
+    <touch name="ayak5_sag" site="ayak5_sag"/>
+    <touch name="ayak6_sol" site="ayak6_sol"/>
+    <touch name="ayak6_sag" site="ayak6_sag"/>
+    <touch name="ayak7_sol" site="ayak7_sol"/>
+    <touch name="ayak7_sag" site="ayak7_sag"/>
+  </sensor>
+
+  <keyframe>
+    <key name="ayakta" qpos="0 0 0.11497 1 0 0.00002 0 0 -0.00001 0 -0.00002 0 -0.00001 0 0 0 -0.00001 0 -0.00001 0 -0.00001"
+         ctrl="0 0.0011 0 0.00112 0 0.00024 0 -0.00019 0 0.00023 0 0.00092 0 0.00061"/>
+  </keyframe>
+</mujoco>

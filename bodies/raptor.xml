@@ -1,0 +1,258 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Raptor: 50 kg, kalça yüksekliği yaklaşık 0,80 m, boyu 2,2 m; Deinonychus benzeri dromaeozor.
+  Kuş gibi parmak ucuna basar, sırtı sıkı, kuyruğu uca doğru sertleşir ve gövdenin karşı ağırlığıdır.
+  13 kas; boyun dönmesi, baş, kollar, kuyruk ucu ve parmaklar yaylıdır (kassız). Kütle dağılımı ve torklar tahmindir.
+  Sıfır açı = tasarımdaki ayakta duruş; artı yön: bacak öne, diz bükme, yana açma, ayak ucunu kaldırma.
+-->
+<mujoco model="raptor">
+  <compiler angle="radian" autolimits="true" inertiafromgeom="auto"/>
+  <option timestep="0.005" integrator="implicitfast" solver="Newton" iterations="30" ls_iterations="20" cone="pyramidal"/>
+  <default>
+    <default class="temas"><geom group="0" contype="0" conaffinity="1" condim="3" priority="1" friction="1 0.005 0.0001" solref="0.01 1" rgba="0.80 0.62 0.50 1"/></default>
+    <default class="gorsel"><geom group="1" contype="0" conaffinity="0" rgba="0.86 0.70 0.58 1"/></default>
+    <default class="dokunma"><site type="box" group="4" rgba="0.2 0.8 0.3 0.3"/></default>
+  </default>
+
+  <!-- Türkçe başlıklar: govde:, parca:<cisim>, eklem:<eklem>, temas:<algılayıcı> -->
+  <custom>
+    <text name="govde:baslik" data="Raptor"/>
+    <text name="govde:tanitim" data="Kuyruğuyla dengelenen, parmak ucunda koşan yırtıcı; ikinci parmağında orak pençe."/>
+    <text name="parca:govde" data="Gövde"/>
+    <text name="parca:kuyruk" data="Kuyruk kökü"/>
+    <text name="parca:kuyruk_orta" data="Kuyruk ortası"/>
+    <text name="parca:kuyruk_ucu" data="Kuyruk ucu"/>
+    <text name="parca:boyun" data="Boyun"/>
+    <text name="parca:bas" data="Baş"/>
+    <text name="parca:kol_sol" data="Sol ön kol"/>
+    <text name="parca:kol_sag" data="Sağ ön kol"/>
+    <text name="parca:uyluk_sol" data="Sol uyluk"/>
+    <text name="parca:baldir_sol" data="Sol baldır"/>
+    <text name="parca:tarak_sol" data="Sol ayak tarağı"/>
+    <text name="parca:parmak_sol" data="Sol ayak parmakları"/>
+    <text name="parca:uyluk_sag" data="Sağ uyluk"/>
+    <text name="parca:baldir_sag" data="Sağ baldır"/>
+    <text name="parca:tarak_sag" data="Sağ ayak tarağı"/>
+    <text name="parca:parmak_sag" data="Sağ ayak parmakları"/>
+    <text name="eklem:kuyruk_yana" data="Kuyruk sağa-sola"/>
+    <text name="eklem:kuyruk_one" data="Kuyruk yukarı-aşağı"/>
+    <text name="eklem:kuyruk_orta_yana" data="Kuyruk ortası yana"/>
+    <text name="eklem:kuyruk_orta_one" data="Kuyruk ortası dikey"/>
+    <text name="eklem:kuyruk_ucu_yana" data="Kuyruk ucu yana"/>
+    <text name="eklem:kuyruk_ucu_one" data="Kuyruk ucu dikey"/>
+    <text name="eklem:boyun_yana" data="Boyun sağa-sola"/>
+    <text name="eklem:boyun_one" data="Boyun yukarı-aşağı"/>
+    <text name="eklem:bas_one" data="Baş eğilmesi"/>
+    <text name="eklem:omuz_one_sol" data="Sol omuz"/>
+    <text name="eklem:omuz_one_sag" data="Sağ omuz"/>
+    <text name="eklem:kalca_one_sol" data="Sol kalça öne-arkaya"/>
+    <text name="eklem:kalca_yana_sol" data="Sol kalça yana açma"/>
+    <text name="eklem:kalca_burma_sol" data="Sol kalça burulması"/>
+    <text name="eklem:diz_sol" data="Sol diz"/>
+    <text name="eklem:bilek_one_sol" data="Sol ayak bileği"/>
+    <text name="eklem:parmak_sol" data="Sol ayak parmakları"/>
+    <text name="eklem:kalca_one_sag" data="Sağ kalça öne-arkaya"/>
+    <text name="eklem:kalca_yana_sag" data="Sağ kalça yana açma"/>
+    <text name="eklem:kalca_burma_sag" data="Sağ kalça burulması"/>
+    <text name="eklem:diz_sag" data="Sağ diz"/>
+    <text name="eklem:bilek_one_sag" data="Sağ ayak bileği"/>
+    <text name="eklem:parmak_sag" data="Sağ ayak parmakları"/>
+    <text name="temas:karin" data="Karın"/>
+    <text name="temas:bas" data="Baş"/>
+    <text name="temas:parmak_dip_sol" data="Sol ayak kökü"/>
+    <text name="temas:parmak_dip_sag" data="Sağ ayak kökü"/>
+    <text name="temas:parmak_uc_sol" data="Sol parmak uçları"/>
+    <text name="temas:parmak_uc_sag" data="Sağ parmak uçları"/>
+  </custom>
+
+  <worldbody>
+    <geom name="zemin" type="plane" size="0 0 1" contype="1" conaffinity="0" condim="3" friction="1 0.005 0.0001" rgba="0.55 0.58 0.60 1"/>
+    <!-- Gövde: leğen ve göğüs tek parça (sırt omurları sıkı bağlı), kök cisim -->
+    <body name="govde" pos="0 0 0.8">
+      <freejoint name="kok"/>
+      <geom class="temas" name="govde" type="capsule" fromto="0.02 0 0 0.3 0 0.045" size="0.115" mass="8.4362"/>
+      <geom class="gorsel" type="ellipsoid" pos="0 0 0" size="0.17 0.105 0.135" mass="4.69087"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.22 0 0.025" euler="0 -0.15 0" size="0.22 0.125 0.155" mass="8.29747"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.38 0 0.085" euler="0 -0.5 0" size="0.11 0.085 0.105" mass="1.9111"/>
+      <geom class="gorsel" type="ellipsoid" pos="-0.12 0 0.01" size="0.12 0.075 0.095" mass="1.66436"/>
+      <site class="dokunma" name="karin" pos="0.17 0 -0.06" size="0.28 0.15 0.12"/>
+      <!-- Kuyruk: kökü kaslı, uca doğru kemik çubuklarla sertleşmiş karşı ağırlık -->
+      <body name="kuyruk" pos="-0.2 0 0.012">
+        <joint name="kuyruk_yana" axis="0 0 1" range="-0.8 0.8" damping="3" armature="0.02"/>
+        <joint name="kuyruk_one" axis="0 1 0" range="-0.6 0.8" damping="4" armature="0.02"/>
+        <geom class="temas" name="kuyruk" type="capsule" fromto="0 0 0 -0.42 0 0.023" size="0.0468" mass="1.17435"/>
+        <geom class="gorsel" type="ellipsoid" pos="-0.1176 0 0.00644" euler="0 0.05476 0" size="0.231 0.06072 0.0759" mass="1.57565"/>
+        <body name="kuyruk_orta" pos="-0.42 0 0.023">
+          <joint name="kuyruk_orta_yana" axis="0 0 1" range="-0.4 0.4" damping="0.9" armature="0.004" stiffness="70"/>
+          <joint name="kuyruk_orta_one" axis="0 1 0" range="-0.35 0.35" damping="1.2" armature="0.004" stiffness="110"/>
+          <geom class="temas" name="kuyruk_orta" type="capsule" fromto="0 0 0 -0.4 0 0.015" size="0.0288" mass="0.46518"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.112 0 0.0042" euler="0 0.0375 0" size="0.22 0.0368 0.046" mass="0.63482"/>
+          <body name="kuyruk_ucu" pos="-0.4 0 0.015">
+            <joint name="kuyruk_ucu_yana" axis="0 0 1" range="-0.4 0.4" damping="0.25" armature="0.004" stiffness="18"/>
+            <joint name="kuyruk_ucu_one" axis="0 1 0" range="-0.35 0.35" damping="0.3" armature="0.004" stiffness="28"/>
+            <geom class="temas" name="kuyruk_ucu" type="capsule" fromto="0 0 0 -0.43 0 0.01" size="0.0126" mass="0.12211"/>
+            <geom class="gorsel" type="ellipsoid" pos="-0.1204 0 0.0028" euler="0 0.02326 0" size="0.2365 0.02024 0.0253" mass="0.27789"/>
+          </body>
+        </body>
+      </body>
+      <!-- Boyun: S biçimli -->
+      <body name="boyun" pos="0.42 0 0.12">
+        <joint name="boyun_yana" axis="0 0 1" range="-0.9 0.9" damping="1.2" armature="0.01" stiffness="40"/>
+        <joint name="boyun_one" axis="0 1 0" range="-0.7 1.2" damping="1.6" armature="0.01"/>
+        <geom class="temas" name="boyun" type="capsule" fromto="0.01 0 0.01 0.085 0 0.1" size="0.056" mass="1.11941"/>
+        <geom class="gorsel" type="capsule" fromto="0.085 0 0.1 0.095 0 0.2" size="0.047" mass="0.67072"/>
+        <geom class="gorsel" type="capsule" fromto="0.095 0 0.2 0.135 0 0.265" size="0.043" mass="0.45987"/>
+        <!-- Baş: yaylı (kassız) -->
+        <body name="bas" pos="0.14 0 0.275">
+          <joint name="bas_one" axis="0 1 0" range="-0.7 0.7" damping="0.7" armature="0.005" stiffness="35"/>
+          <geom class="temas" name="bas" type="capsule" fromto="0.015 0 0.01 0.04 0 0.01" size="0.05" mass="0.49292"/>
+          <geom class="temas" name="burun" type="capsule" fromto="0.07 0 0 0.215 0 -0.03" size="0.026" mass="0.26571"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.03 0 0.017" size="0.072 0.05 0.055" mass="0.56785"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.13 0 -0.005" euler="0 0.18 0" size="0.105 0.032 0.036" mass="0.3469"/>
+          <geom class="gorsel" type="capsule" fromto="0.05 0 -0.037 0.205 0 -0.06" size="0.014" mass="0.07393"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.065 0.04 0.037" size="0.018 0.01 0.013" mass="0.00134"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.065 -0.04 0.037" size="0.018 0.01 0.013" mass="0.00134"/>
+          <site class="dokunma" name="bas" pos="0.12 0 -0.015" size="0.15 0.08 0.09"/>
+        </body>
+      </body>
+      <!-- Ön kollar: yaylı, göğse toplanır (kassız) -->
+      <body name="kol_sol" pos="0.4 0.095 0.035">
+        <joint name="omuz_one_sol" axis="0 -1 0" range="-1 1.3" damping="0.4" armature="0.004" stiffness="9"/>
+        <geom class="temas" name="kol_sol" type="capsule" fromto="0 0.005 0 -0.065 0.02 -0.1" size="0.026" mass="0.36263"/>
+        <geom class="gorsel" type="capsule" fromto="-0.065 0.02 -0.1 0.045 0.017 -0.12" size="0.019" mass="0.17153"/>
+        <geom class="gorsel" type="capsule" fromto="0.045 0.017 -0.12 0.105 0.013 -0.17" size="0.013" mass="0.05592"/>
+        <geom class="gorsel" type="capsule" fromto="0.1 0.013 -0.167 0.15 0.013 -0.187" size="0.007" mass="0.00322"/>
+        <geom class="gorsel" type="capsule" fromto="0.1 0.013 -0.167 0.135 0.013 -0.212" size="0.007" mass="0.00338"/>
+        <geom class="gorsel" type="capsule" fromto="0.1 0.013 -0.167 0.11 0.013 -0.222" size="0.007" mass="0.00332"/>
+      </body>
+      <!-- Ön kollar: yaylı, göğse toplanır (kassız) -->
+      <body name="kol_sag" pos="0.4 -0.095 0.035">
+        <joint name="omuz_one_sag" axis="0 -1 0" range="-1 1.3" damping="0.4" armature="0.004" stiffness="9"/>
+        <geom class="temas" name="kol_sag" type="capsule" fromto="0 -0.005 0 -0.065 -0.02 -0.1" size="0.026" mass="0.36263"/>
+        <geom class="gorsel" type="capsule" fromto="-0.065 -0.02 -0.1 0.045 -0.017 -0.12" size="0.019" mass="0.17153"/>
+        <geom class="gorsel" type="capsule" fromto="0.045 -0.017 -0.12 0.105 -0.013 -0.17" size="0.013" mass="0.05592"/>
+        <geom class="gorsel" type="capsule" fromto="0.1 -0.013 -0.167 0.15 -0.013 -0.187" size="0.007" mass="0.00322"/>
+        <geom class="gorsel" type="capsule" fromto="0.1 -0.013 -0.167 0.135 -0.013 -0.212" size="0.007" mass="0.00338"/>
+        <geom class="gorsel" type="capsule" fromto="0.1 -0.013 -0.167 0.11 -0.013 -0.222" size="0.007" mass="0.00332"/>
+      </body>
+      <!-- Sol bacak: kuş gibi parmak ucuna basar -->
+      <body name="uyluk_sol" pos="0 0.098 -0.01">
+        <joint name="kalca_one_sol" axis="0 -1 0" range="-1 0.95" damping="5.5" armature="0.03"/>
+        <joint name="kalca_yana_sol" axis="1 0 0" range="-0.35 0.6" damping="5" armature="0.03"/>
+        <joint name="kalca_burma_sol" axis="0 0 1" range="-0.4 0.4" damping="2" armature="0.02"/>
+        <geom class="temas" name="uyluk_sol" type="capsule" fromto="0.01 0.004 -0.025 0.165 0.004 -0.21" size="0.058" mass="1.88256"/>
+        <geom class="gorsel" type="ellipsoid" pos="0.06 0.006 -0.085" euler="0 -0.7 0" size="0.105 0.066 0.155" mass="2.51499"/>
+        <geom class="gorsel" type="ellipsoid" pos="0.165 0.002 -0.215" size="0.056 0.048 0.056" mass="0.35244"/>
+        <body name="baldir_sol" pos="0.18 0 -0.23">
+          <joint name="diz_sol" axis="0 1 0" range="-0.9 1.2" damping="4.5" armature="0.02"/>
+          <geom class="temas" name="baldir_sol" type="capsule" fromto="-0.005 0 -0.01 -0.225 0 -0.28" size="0.03" mass="0.91016"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.075 0 -0.085" euler="0 0.69 0" size="0.054 0.047 0.135" mass="1.18984"/>
+          <body name="tarak_sol" pos="-0.235 0 -0.295">
+            <joint name="bilek_one_sol" axis="0 -1 0" range="-1.1 1" damping="3.6" armature="0.012"/>
+            <geom class="temas" name="tarak_sol" type="capsule" fromto="0 0 -0.003 0.075 0 -0.19" size="0.0225" mass="0.51207"/>
+            <geom class="gorsel" type="ellipsoid" pos="-0.005 0 0.007" size="0.032 0.028 0.036" mass="0.18793"/>
+            <!-- Parmaklar: yaylı; ikinci parmakta orak pençe -->
+            <body name="parmak_sol" pos="0.081 0 -0.213">
+              <joint name="parmak_sol" axis="0 -1 0" range="-1 1" damping="3" armature="0.01" stiffness="600"/>
+              <geom class="temas" name="parmak_dip_sol" type="capsule" fromto="-0.006 -0.03 -0.032 -0.006 0.03 -0.032" size="0.02" mass="0.07024"/>
+              <geom class="temas" name="parmak_uc_sol" type="capsule" fromto="0.119 -0.026 -0.037 0.109 0.04 -0.037" size="0.015" mass="0.03955"/>
+              <geom class="gorsel" type="capsule" fromto="-0.006 0.018 -0.028 0.119 0.038 -0.035" size="0.015" mass="0.06692"/>
+              <geom class="gorsel" type="capsule" fromto="-0.006 0 -0.028 0.129 0.004 -0.035" size="0.016" mass="0.08122"/>
+              <geom class="gorsel" type="capsule" fromto="-0.006 -0.018 -0.028 0.059 -0.032 -0.018" size="0.0135" mass="0.03148"/>
+              <geom class="gorsel" type="capsule" fromto="0.059 -0.032 -0.012 0.082 -0.036 0.023" size="0.009" mass="0.00887"/>
+              <geom class="gorsel" type="capsule" fromto="0.082 -0.036 0.023 0.109 -0.037 0.02" size="0.005" mass="0.00171"/>
+              <site class="dokunma" name="parmak_dip_sol" pos="-0.006 0 -0.037" size="0.035 0.065 0.03"/>
+              <site class="dokunma" name="parmak_uc_sol" pos="0.114 0.004 -0.04" size="0.04 0.065 0.03"/>
+            </body>
+          </body>
+        </body>
+      </body>
+      <!-- Sağ bacak: kuş gibi parmak ucuna basar -->
+      <body name="uyluk_sag" pos="0 -0.098 -0.01">
+        <joint name="kalca_one_sag" axis="0 -1 0" range="-1 0.95" damping="5.5" armature="0.03"/>
+        <joint name="kalca_yana_sag" axis="-1 0 0" range="-0.35 0.6" damping="5" armature="0.03"/>
+        <joint name="kalca_burma_sag" axis="0 0 -1" range="-0.4 0.4" damping="2" armature="0.02"/>
+        <geom class="temas" name="uyluk_sag" type="capsule" fromto="0.01 -0.004 -0.025 0.165 -0.004 -0.21" size="0.058" mass="1.88256"/>
+        <geom class="gorsel" type="ellipsoid" pos="0.06 -0.006 -0.085" euler="0 -0.7 0" size="0.105 0.066 0.155" mass="2.51499"/>
+        <geom class="gorsel" type="ellipsoid" pos="0.165 -0.002 -0.215" size="0.056 0.048 0.056" mass="0.35244"/>
+        <body name="baldir_sag" pos="0.18 0 -0.23">
+          <joint name="diz_sag" axis="0 1 0" range="-0.9 1.2" damping="4.5" armature="0.02"/>
+          <geom class="temas" name="baldir_sag" type="capsule" fromto="-0.005 0 -0.01 -0.225 0 -0.28" size="0.03" mass="0.91016"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.075 0 -0.085" euler="0 0.69 0" size="0.054 0.047 0.135" mass="1.18984"/>
+          <body name="tarak_sag" pos="-0.235 0 -0.295">
+            <joint name="bilek_one_sag" axis="0 -1 0" range="-1.1 1" damping="3.6" armature="0.012"/>
+            <geom class="temas" name="tarak_sag" type="capsule" fromto="0 0 -0.003 0.075 0 -0.19" size="0.0225" mass="0.51207"/>
+            <geom class="gorsel" type="ellipsoid" pos="-0.005 0 0.007" size="0.032 0.028 0.036" mass="0.18793"/>
+            <!-- Parmaklar: yaylı; ikinci parmakta orak pençe -->
+            <body name="parmak_sag" pos="0.081 0 -0.213">
+              <joint name="parmak_sag" axis="0 -1 0" range="-1 1" damping="3" armature="0.01" stiffness="600"/>
+              <geom class="temas" name="parmak_dip_sag" type="capsule" fromto="-0.006 0.03 -0.032 -0.006 -0.03 -0.032" size="0.02" mass="0.07024"/>
+              <geom class="temas" name="parmak_uc_sag" type="capsule" fromto="0.119 0.026 -0.037 0.109 -0.04 -0.037" size="0.015" mass="0.03955"/>
+              <geom class="gorsel" type="capsule" fromto="-0.006 -0.018 -0.028 0.119 -0.038 -0.035" size="0.015" mass="0.06692"/>
+              <geom class="gorsel" type="capsule" fromto="-0.006 0 -0.028 0.129 -0.004 -0.035" size="0.016" mass="0.08122"/>
+              <geom class="gorsel" type="capsule" fromto="-0.006 0.018 -0.028 0.059 0.032 -0.018" size="0.0135" mass="0.03148"/>
+              <geom class="gorsel" type="capsule" fromto="0.059 0.032 -0.012 0.082 0.036 0.023" size="0.009" mass="0.00887"/>
+              <geom class="gorsel" type="capsule" fromto="0.082 0.036 0.023 0.109 0.037 0.02" size="0.005" mass="0.00171"/>
+              <site class="dokunma" name="parmak_dip_sag" pos="-0.006 0 -0.037" size="0.035 0.065 0.03"/>
+              <site class="dokunma" name="parmak_uc_sag" pos="0.114 -0.004 -0.04" size="0.04 0.065 0.03"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- Kendine çarpma yalnız burada sayılan çiftlerde var -->
+  <contact>
+    <pair geom1="uyluk_sol" geom2="uyluk_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="baldir_sol" geom2="baldir_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_sol" geom2="tarak_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_dip_sol" geom2="parmak_dip_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_uc_sol" geom2="parmak_uc_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_uc_sol" geom2="tarak_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_uc_sol" geom2="baldir_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_sol" geom2="baldir_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_dip_sol" geom2="parmak_uc_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_sol" geom2="govde" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_uc_sol" geom2="govde" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_sol" geom2="kuyruk" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_uc_sag" geom2="tarak_sol" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_uc_sag" geom2="baldir_sol" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_sag" geom2="baldir_sol" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_dip_sag" geom2="parmak_uc_sol" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_sag" geom2="govde" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="parmak_uc_sag" geom2="govde" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_sag" geom2="kuyruk" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+  </contact>
+
+  <!-- Kaslar: ctrl = hedef açı (rad); forcerange = -uzatma, +bükme tork tavanı (N m) -->
+  <actuator>
+    <position name="kuyruk_yana" joint="kuyruk_yana" kp="500" kv="22" ctrlrange="-0.8 0.8" forcerange="-110 110"/>
+    <position name="kuyruk_one" joint="kuyruk_one" kp="700" kv="30" ctrlrange="-0.6 0.8" forcerange="-140 110"/>
+    <position name="boyun_one" joint="boyun_one" kp="320" kv="8" ctrlrange="-0.7 1.2" forcerange="-70 45"/>
+    <position name="kalca_one_sol" joint="kalca_one_sol" kp="1100" kv="38" ctrlrange="-1 0.95" forcerange="-260 150"/>
+    <position name="kalca_one_sag" joint="kalca_one_sag" kp="1100" kv="38" ctrlrange="-1 0.95" forcerange="-260 150"/>
+    <position name="kalca_yana_sol" joint="kalca_yana_sol" kp="1000" kv="34" ctrlrange="-0.35 0.6" forcerange="-150 150"/>
+    <position name="kalca_yana_sag" joint="kalca_yana_sag" kp="1000" kv="34" ctrlrange="-0.35 0.6" forcerange="-150 150"/>
+    <position name="kalca_burma_sol" joint="kalca_burma_sol" kp="300" kv="10" ctrlrange="-0.4 0.4" forcerange="-50 50"/>
+    <position name="kalca_burma_sag" joint="kalca_burma_sag" kp="300" kv="10" ctrlrange="-0.4 0.4" forcerange="-50 50"/>
+    <position name="diz_sol" joint="diz_sol" kp="1000" kv="28" ctrlrange="-0.9 1.2" forcerange="-210 110"/>
+    <position name="diz_sag" joint="diz_sag" kp="1000" kv="28" ctrlrange="-0.9 1.2" forcerange="-210 110"/>
+    <position name="bilek_one_sol" joint="bilek_one_sol" kp="1000" kv="22" ctrlrange="-1.1 1" forcerange="-190 55"/>
+    <position name="bilek_one_sag" joint="bilek_one_sag" kp="1000" kv="22" ctrlrange="-1.1 1" forcerange="-190 55"/>
+  </actuator>
+
+  <sensor>
+    <touch name="karin" site="karin"/>
+    <touch name="bas" site="bas"/>
+    <touch name="parmak_dip_sol" site="parmak_dip_sol"/>
+    <touch name="parmak_dip_sag" site="parmak_dip_sag"/>
+    <touch name="parmak_uc_sol" site="parmak_uc_sol"/>
+    <touch name="parmak_uc_sag" site="parmak_uc_sag"/>
+  </sensor>
+
+  <keyframe>
+    <key name="ayakta" qpos="0 0 0.80341 0.99935 0 -0.03611 0 0 0 0 -0.03416 0 -0.02081 0 0 0.03444 0.00492 0.00492 0 -0.00002 -0.00002 0 -0.08972 0.01821 0 -0.00002 -0.00002 0 -0.08972 0.01821"
+         ctrl="0 0.02027 -0.01469 -0.01746 -0.01746 -0.00057 -0.00057 0.00011 0.00011 -0.01906 -0.01906 -0.11926 -0.11926"/>
+  </keyframe>
+</mujoco>

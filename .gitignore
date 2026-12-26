@@ -1,5 +1,8 @@
+target/
 .venv/
 __pycache__/
 *.pyc
 kayitlar/
+*.tmp
 *.tmp.npz
+MUJOCO_LOG.TXT

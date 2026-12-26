@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Dört ayaklı: 32 kg, omuz yüksekliği yaklaşık 0,62 m, Alman kurdu orantılarında köpek.
+  Bölüt kütle oranları: Alman kurdu ölçümleri (PLoS ONE 2018, 10.1371/journal.pone.0206037).
+  17 kas; ön bilekler, baş, boyun dönmesi ve kuyruk yaylıdır (kassız). Tork tavanları tahmindir.
+  Sıfır açı = tasarımdaki ayakta duruş; artı yön: bacak öne, diz ve dirsek bükme, yana açma.
+-->
+<mujoco model="dortayakli">
+  <compiler angle="radian" autolimits="true" inertiafromgeom="auto"/>
+  <option timestep="0.005" integrator="implicitfast" solver="Newton" iterations="30" ls_iterations="20" cone="pyramidal"/>
+  <default>
+    <default class="temas"><geom group="0" contype="0" conaffinity="1" condim="3" priority="1" friction="1 0.005 0.0001" solref="0.01 1" rgba="0.80 0.62 0.50 1"/></default>
+    <default class="gorsel"><geom group="1" contype="0" conaffinity="0" rgba="0.86 0.70 0.58 1"/></default>
+    <default class="dokunma"><site type="box" group="4" rgba="0.2 0.8 0.3 0.3"/></default>
+  </default>
+
+  <!-- Türkçe başlıklar: govde:, parca:<cisim>, eklem:<eklem>, temas:<algılayıcı> -->
+  <custom>
+    <text name="govde:baslik" data="Dört Ayaklı"/>
+    <text name="govde:tanitim" data="Kurt köpeği ölçülerinde bir koşucu: esnek bel, dört yaylı pati."/>
+    <text name="parca:gogus" data="Göğüs kafesi"/>
+    <text name="parca:boyun" data="Boyun"/>
+    <text name="parca:bas" data="Baş"/>
+    <text name="parca:ustkol_sol" data="Sol ön üst bacak"/>
+    <text name="parca:onkol_sol" data="Sol ön alt bacak"/>
+    <text name="parca:on_pati_sol" data="Sol ön pati"/>
+    <text name="parca:ustkol_sag" data="Sağ ön üst bacak"/>
+    <text name="parca:onkol_sag" data="Sağ ön alt bacak"/>
+    <text name="parca:on_pati_sag" data="Sağ ön pati"/>
+    <text name="parca:karin" data="Bel ve leğen"/>
+    <text name="parca:kuyruk" data="Kuyruk kökü"/>
+    <text name="parca:kuyruk_ucu" data="Kuyruk ucu"/>
+    <text name="parca:uyluk_sol" data="Sol uyluk"/>
+    <text name="parca:baldir_sol" data="Sol baldır"/>
+    <text name="parca:arka_pati_sol" data="Sol arka pati"/>
+    <text name="parca:uyluk_sag" data="Sağ uyluk"/>
+    <text name="parca:baldir_sag" data="Sağ baldır"/>
+    <text name="parca:arka_pati_sag" data="Sağ arka pati"/>
+    <text name="eklem:boyun_one" data="Boyun yukarı-aşağı"/>
+    <text name="eklem:boyun_yana" data="Boyun sağa-sola"/>
+    <text name="eklem:bas_one" data="Baş eğilmesi"/>
+    <text name="eklem:omuz_one_sol" data="Sol omuz öne-arkaya"/>
+    <text name="eklem:omuz_yana_sol" data="Sol omuz yana açma"/>
+    <text name="eklem:dirsek_sol" data="Sol dirsek"/>
+    <text name="eklem:on_bilek_sol" data="Sol ön bilek"/>
+    <text name="eklem:omuz_one_sag" data="Sağ omuz öne-arkaya"/>
+    <text name="eklem:omuz_yana_sag" data="Sağ omuz yana açma"/>
+    <text name="eklem:dirsek_sag" data="Sağ dirsek"/>
+    <text name="eklem:on_bilek_sag" data="Sağ ön bilek"/>
+    <text name="eklem:bel_yana" data="Bel yana dönme"/>
+    <text name="eklem:bel_one" data="Bel bükme"/>
+    <text name="eklem:kuyruk_yana" data="Kuyruk sallama"/>
+    <text name="eklem:kuyruk_one" data="Kuyruk kalkma"/>
+    <text name="eklem:kuyruk_ucu" data="Kuyruk ucu"/>
+    <text name="eklem:kalca_one_sol" data="Sol kalça öne-arkaya"/>
+    <text name="eklem:kalca_yana_sol" data="Sol kalça yana açma"/>
+    <text name="eklem:diz_sol" data="Sol diz"/>
+    <text name="eklem:arka_bilek_sol" data="Sol arka bilek"/>
+    <text name="eklem:kalca_one_sag" data="Sağ kalça öne-arkaya"/>
+    <text name="eklem:kalca_yana_sag" data="Sağ kalça yana açma"/>
+    <text name="eklem:diz_sag" data="Sağ diz"/>
+    <text name="eklem:arka_bilek_sag" data="Sağ arka bilek"/>
+    <text name="temas:bas" data="Burun"/>
+    <text name="temas:on_pati_sol" data="Sol ön pati"/>
+    <text name="temas:on_pati_sag" data="Sağ ön pati"/>
+    <text name="temas:arka_pati_sol" data="Sol arka pati"/>
+    <text name="temas:arka_pati_sag" data="Sağ arka pati"/>
+  </custom>
+
+  <worldbody>
+    <geom name="zemin" type="plane" size="0 0 1" contype="1" conaffinity="0" condim="3" friction="1 0.005 0.0001" rgba="0.55 0.58 0.60 1"/>
+    <!-- Göğüs kafesi: kök cisim, gövdenin en ağır bölümü -->
+    <body name="gogus" pos="0.1 0 0.47">
+      <freejoint name="kok"/>
+      <geom class="temas" name="gogus" type="capsule" fromto="0.1 0 -0.025 -0.11 0 -0.005" size="0.098" mass="4.49841"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.01 0 -0.005" size="0.185 0.108 0.15" mass="5.4789"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.115 0 -0.02" size="0.085 0.088 0.115" mass="1.57256"/>
+      <geom class="gorsel" type="ellipsoid" pos="0 0 0.105" size="0.15 0.05 0.05" mass="0.34277"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.075 0.072 0.03" euler="0 -0.45 0" size="0.055 0.03 0.095" mass="0.14328"/>
+      <geom class="gorsel" type="ellipsoid" pos="0.075 -0.072 0.03" euler="0 -0.45 0" size="0.055 0.03 0.095" mass="0.14328"/>
+      <body name="boyun" pos="0.135 0 0.065">
+        <joint name="boyun_one" axis="0 1 0" range="-0.8 1.1" damping="1.4" armature="0.01"/>
+        <joint name="boyun_yana" axis="0 0 1" range="-0.7 0.7" damping="1.2" armature="0.01" stiffness="45"/>
+        <geom class="temas" name="boyun" type="capsule" fromto="0.01 0 0.01 0.12 0 0.13" size="0.062" mass="1.19102"/>
+        <geom class="gorsel" type="ellipsoid" pos="0.035 0 0.02" euler="0 -0.8 0" size="0.095 0.068 0.085" mass="0.92418"/>
+        <!-- Baş: yaylı bağ (kassız) -->
+        <body name="bas" pos="0.14 0 0.15">
+          <joint name="bas_one" axis="0 1 0" range="-0.6 0.6" damping="0.8" armature="0.006" stiffness="45"/>
+          <geom class="temas" name="bas" type="capsule" fromto="0.03 0 0.02 0.05 0 0.015" size="0.06" mass="0.84342"/>
+          <geom class="temas" name="burun" type="capsule" fromto="0.08 0 0.003 0.185 0 -0.017" size="0.03" mass="0.30783"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.03 0 0.025" size="0.078 0.062 0.062" mass="0.93088"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.1 0 0.005" size="0.065 0.04 0.042" mass="0.33903"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.2 0 -0.003" size="0.014 0.016 0.013" mass="0.00181"/>
+          <geom class="gorsel" type="capsule" fromto="0.095 0 -0.023 0.17 0 -0.04" size="0.017" mass="0.0201"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.003 0.042 0.1" euler="-0.12 -0.12 0" size="0.018 0.024 0.052" mass="0.01046"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.003 -0.042 0.1" euler="0.12 -0.12 0" size="0.018 0.024 0.052" mass="0.01046"/>
+          <site class="dokunma" name="bas" pos="0.135 0 -0.005" size="0.09 0.05 0.06"/>
+        </body>
+      </body>
+      <!-- Sol ön bacak -->
+      <body name="ustkol_sol" pos="0.115 0.078 -0.065">
+        <joint name="omuz_one_sol" axis="0 -1 0" range="-0.95 1.1" damping="2.4" armature="0.012"/>
+        <joint name="omuz_yana_sol" axis="1 0 0" range="-0.3 0.6" damping="2" armature="0.012"/>
+        <geom class="temas" name="ustkol_sol" type="capsule" fromto="0 0 0 -0.09 0 -0.115" size="0.034" mass="0.37933"/>
+        <geom class="gorsel" type="ellipsoid" pos="-0.037 0.002 -0.04" euler="0 0.66 0" size="0.05 0.04 0.085" mass="0.38867"/>
+        <body name="onkol_sol" pos="-0.09 0 -0.12">
+          <joint name="dirsek_sol" axis="0 -1 0" range="-0.55 1.7" damping="1.8" armature="0.008"/>
+          <geom class="temas" name="onkol_sol" type="capsule" fromto="0 0 0 0.01 0 -0.18" size="0.021" mass="0.22262"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.001 0 -0.04" size="0.034 0.028 0.068" mass="0.20921"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.017 0 0.015" size="0.02 0.018 0.028" mass="0.00977"/>
+          <!-- Bilek: yaylı (kassız) -->
+          <body name="on_pati_sol" pos="0.01 0 -0.185">
+            <joint name="on_bilek_sol" axis="0 1 0" range="-0.7 1.3" damping="0.35" armature="0.003" stiffness="55"/>
+            <geom class="gorsel" type="capsule" fromto="0 0 -0.005 0.023 0 -0.065" size="0.0165" mass="0.06467"/>
+            <geom class="temas" name="on_pati_sol" type="capsule" fromto="0.03 -0.013 -0.079 0.03 0.013 -0.079" size="0.021" mass="0.06558"/>
+            <geom class="gorsel" type="ellipsoid" pos="0.037 0 -0.077" size="0.04 0.031 0.022" mass="0.10016"/>
+            <site class="dokunma" name="on_pati_sol" pos="0.03 0 -0.085" size="0.05 0.05 0.03"/>
+          </body>
+        </body>
+      </body>
+      <!-- Sağ ön bacak -->
+      <body name="ustkol_sag" pos="0.115 -0.078 -0.065">
+        <joint name="omuz_one_sag" axis="0 -1 0" range="-0.95 1.1" damping="2.4" armature="0.012"/>
+        <joint name="omuz_yana_sag" axis="-1 0 0" range="-0.3 0.6" damping="2" armature="0.012"/>
+        <geom class="temas" name="ustkol_sag" type="capsule" fromto="0 0 0 -0.09 0 -0.115" size="0.034" mass="0.37933"/>
+        <geom class="gorsel" type="ellipsoid" pos="-0.037 -0.002 -0.04" euler="0 0.66 0" size="0.05 0.04 0.085" mass="0.38867"/>
+        <body name="onkol_sag" pos="-0.09 0 -0.12">
+          <joint name="dirsek_sag" axis="0 -1 0" range="-0.55 1.7" damping="1.8" armature="0.008"/>
+          <geom class="temas" name="onkol_sag" type="capsule" fromto="0 0 0 0.01 0 -0.18" size="0.021" mass="0.22262"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.001 0 -0.04" size="0.034 0.028 0.068" mass="0.20921"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.017 0 0.015" size="0.02 0.018 0.028" mass="0.00977"/>
+          <!-- Bilek: yaylı (kassız) -->
+          <body name="on_pati_sag" pos="0.01 0 -0.185">
+            <joint name="on_bilek_sag" axis="0 1 0" range="-0.7 1.3" damping="0.35" armature="0.003" stiffness="55"/>
+            <geom class="gorsel" type="capsule" fromto="0 0 -0.005 0.023 0 -0.065" size="0.0165" mass="0.06467"/>
+            <geom class="temas" name="on_pati_sag" type="capsule" fromto="0.03 0.013 -0.079 0.03 -0.013 -0.079" size="0.021" mass="0.06558"/>
+            <geom class="gorsel" type="ellipsoid" pos="0.037 0 -0.077" size="0.04 0.031 0.022" mass="0.10016"/>
+            <site class="dokunma" name="on_pati_sag" pos="0.03 0 -0.085" size="0.05 0.05 0.03"/>
+          </body>
+        </body>
+      </body>
+      <!-- Bel eklemi: dörtnalda gövdeyi açıp kapatır -->
+      <body name="karin" pos="-0.155 0 0.03">
+        <joint name="bel_yana" axis="0 0 1" range="-0.5 0.5" damping="3" armature="0.02"/>
+        <joint name="bel_one" axis="0 -1 0" range="-0.45 0.8" damping="4" armature="0.02"/>
+        <geom class="temas" name="karin" type="capsule" fromto="-0.045 0 -0.025 -0.215 0 -0.015" size="0.078" mass="2.45926"/>
+        <geom class="gorsel" type="ellipsoid" pos="-0.075 0 -0.015" size="0.15 0.085 0.1" mass="2.50524"/>
+        <geom class="gorsel" type="ellipsoid" pos="-0.235 0 -0.015" size="0.11 0.088 0.088" mass="1.67377"/>
+        <geom class="gorsel" type="ellipsoid" pos="0.025 0 -0.015" size="0.1 0.094 0.118" mass="1.08973"/>
+        <!-- Kuyruk: iki parça, yaylı (kassız) -->
+        <body name="kuyruk" pos="-0.33 0 0.015">
+          <joint name="kuyruk_yana" axis="0 0 1" range="-0.9 0.9" damping="0.06" armature="0.002" stiffness="1.6"/>
+          <joint name="kuyruk_one" axis="0 1 0" range="-0.6 1.2" damping="0.06" armature="0.002" stiffness="2.2"/>
+          <geom class="gorsel" type="capsule" fromto="0 0 0 -0.145 0 -0.085" size="0.023" mass="0.07369"/>
+          <geom class="gorsel" type="ellipsoid" pos="-0.085 0 -0.053" euler="0 -0.53 0" size="0.095 0.03 0.03" mass="0.07991"/>
+          <body name="kuyruk_ucu" pos="-0.145 0 -0.085">
+            <joint name="kuyruk_ucu" axis="0 1 0" range="-0.8 0.8" damping="0.03" armature="0.001" stiffness="0.8"/>
+            <geom class="temas" name="kuyruk_ucu" type="capsule" fromto="0 0 0 -0.15 0 -0.055" size="0.018" mass="0.03838"/>
+            <geom class="gorsel" type="ellipsoid" pos="-0.09 0 -0.034" euler="0 -0.35 0" size="0.095 0.028 0.028" mass="0.06402"/>
+          </body>
+        </body>
+        <!-- Sol arka bacak -->
+        <body name="uyluk_sol" pos="-0.25 0.068 -0.03">
+          <joint name="kalca_one_sol" axis="0 -1 0" range="-0.95 1.2" damping="3" armature="0.015"/>
+          <joint name="kalca_yana_sol" axis="1 0 0" range="-0.3 0.7" damping="2.4" armature="0.015"/>
+          <geom class="temas" name="uyluk_sol" type="capsule" fromto="0.005 0 -0.02 0.077 0 -0.17" size="0.042" mass="0.59015"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.02 0.004 -0.065" euler="0 -0.35 0" size="0.078 0.044 0.115" mass="0.79167"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.067 0 -0.155" size="0.04 0.034 0.045" mass="0.06138"/>
+          <body name="baldir_sol" pos="0.083 0 -0.183">
+            <joint name="diz_sol" axis="0 1 0" range="-0.75 1.5" damping="2.4" armature="0.01"/>
+            <geom class="temas" name="baldir_sol" type="capsule" fromto="0 0 -0.004 -0.128 0 -0.145" size="0.02" mass="0.22478"/>
+            <geom class="gorsel" type="ellipsoid" pos="-0.04 0 -0.042" euler="0 0.74 0" size="0.034 0.029 0.075" mass="0.25522"/>
+            <body name="arka_pati_sol" pos="-0.138 0 -0.152">
+              <joint name="arka_bilek_sol" axis="0 -1 0" range="-1 1" damping="1.6" armature="0.006"/>
+              <geom class="temas" name="tarak_arka_sol" type="capsule" fromto="-0.002 0 -0.007 0.015 0 -0.099" size="0.0155" mass="0.08661"/>
+              <geom class="gorsel" type="ellipsoid" pos="-0.014 0 0.007" size="0.018 0.014 0.022" mass="0.00933"/>
+              <geom class="temas" name="arka_pati_sol" type="capsule" fromto="0.03 -0.012 -0.115 0.03 0.012 -0.115" size="0.02" mass="0.06396"/>
+              <geom class="gorsel" type="ellipsoid" pos="0.038 0 -0.113" size="0.04 0.029 0.021" mass="0.1025"/>
+              <site class="dokunma" name="arka_pati_sol" pos="0.03 0 -0.12" size="0.05 0.05 0.03"/>
+            </body>
+          </body>
+        </body>
+        <!-- Sağ arka bacak -->
+        <body name="uyluk_sag" pos="-0.25 -0.068 -0.03">
+          <joint name="kalca_one_sag" axis="0 -1 0" range="-0.95 1.2" damping="3" armature="0.015"/>
+          <joint name="kalca_yana_sag" axis="-1 0 0" range="-0.3 0.7" damping="2.4" armature="0.015"/>
+          <geom class="temas" name="uyluk_sag" type="capsule" fromto="0.005 0 -0.02 0.077 0 -0.17" size="0.042" mass="0.59015"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.02 -0.004 -0.065" euler="0 -0.35 0" size="0.078 0.044 0.115" mass="0.79167"/>
+          <geom class="gorsel" type="ellipsoid" pos="0.067 0 -0.155" size="0.04 0.034 0.045" mass="0.06138"/>
+          <body name="baldir_sag" pos="0.083 0 -0.183">
+            <joint name="diz_sag" axis="0 1 0" range="-0.75 1.5" damping="2.4" armature="0.01"/>
+            <geom class="temas" name="baldir_sag" type="capsule" fromto="0 0 -0.004 -0.128 0 -0.145" size="0.02" mass="0.22478"/>
+            <geom class="gorsel" type="ellipsoid" pos="-0.04 0 -0.042" euler="0 0.74 0" size="0.034 0.029 0.075" mass="0.25522"/>
+            <body name="arka_pati_sag" pos="-0.138 0 -0.152">
+              <joint name="arka_bilek_sag" axis="0 -1 0" range="-1 1" damping="1.6" armature="0.006"/>
+              <geom class="temas" name="tarak_arka_sag" type="capsule" fromto="-0.002 0 -0.007 0.015 0 -0.099" size="0.0155" mass="0.08661"/>
+              <geom class="gorsel" type="ellipsoid" pos="-0.014 0 0.007" size="0.018 0.014 0.022" mass="0.00933"/>
+              <geom class="temas" name="arka_pati_sag" type="capsule" fromto="0.03 0.012 -0.115 0.03 -0.012 -0.115" size="0.02" mass="0.06396"/>
+              <geom class="gorsel" type="ellipsoid" pos="0.038 0 -0.113" size="0.04 0.029 0.021" mass="0.1025"/>
+              <site class="dokunma" name="arka_pati_sag" pos="0.03 0 -0.12" size="0.05 0.05 0.03"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- Kendine çarpma yalnız burada sayılan çiftlerde var -->
+  <contact>
+    <pair geom1="on_pati_sol" geom2="on_pati_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="arka_pati_sol" geom2="arka_pati_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="onkol_sol" geom2="onkol_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="baldir_sol" geom2="baldir_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="on_pati_sol" geom2="arka_pati_sol" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="onkol_sol" geom2="arka_pati_sol" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="onkol_sol" geom2="tarak_arka_sol" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="onkol_sol" geom2="karin" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="on_pati_sol" geom2="karin" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="on_pati_sol" geom2="gogus" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="arka_pati_sol" geom2="karin" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="arka_pati_sol" geom2="gogus" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_arka_sol" geom2="karin" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="on_pati_sag" geom2="arka_pati_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="onkol_sag" geom2="arka_pati_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="onkol_sag" geom2="tarak_arka_sag" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="onkol_sag" geom2="karin" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="on_pati_sag" geom2="karin" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="on_pati_sag" geom2="gogus" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="arka_pati_sag" geom2="karin" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="arka_pati_sag" geom2="gogus" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+    <pair geom1="tarak_arka_sag" geom2="karin" condim="3" friction="0.5 0.5 0.005 0.0001 0.0001"/>
+  </contact>
+
+  <!-- Kaslar: ctrl = hedef açı (rad); forcerange = -uzatma, +bükme tork tavanı (N m) -->
+  <actuator>
+    <position name="boyun_one" joint="boyun_one" kp="260" kv="7" ctrlrange="-0.8 1.1" forcerange="-60 40"/>
+    <position name="omuz_one_sol" joint="omuz_one_sol" kp="550" kv="14" ctrlrange="-0.95 1.1" forcerange="-100 85"/>
+    <position name="omuz_one_sag" joint="omuz_one_sag" kp="550" kv="14" ctrlrange="-0.95 1.1" forcerange="-100 85"/>
+    <position name="omuz_yana_sol" joint="omuz_yana_sol" kp="450" kv="12" ctrlrange="-0.3 0.6" forcerange="-55 55"/>
+    <position name="omuz_yana_sag" joint="omuz_yana_sag" kp="450" kv="12" ctrlrange="-0.3 0.6" forcerange="-55 55"/>
+    <position name="dirsek_sol" joint="dirsek_sol" kp="450" kv="10" ctrlrange="-0.55 1.7" forcerange="-75 45"/>
+    <position name="dirsek_sag" joint="dirsek_sag" kp="450" kv="10" ctrlrange="-0.55 1.7" forcerange="-75 45"/>
+    <position name="bel_yana" joint="bel_yana" kp="500" kv="16" ctrlrange="-0.5 0.5" forcerange="-100 100"/>
+    <position name="bel_one" joint="bel_one" kp="900" kv="28" ctrlrange="-0.45 0.8" forcerange="-150 150"/>
+    <position name="kalca_one_sol" joint="kalca_one_sol" kp="650" kv="18" ctrlrange="-0.95 1.2" forcerange="-120 90"/>
+    <position name="kalca_one_sag" joint="kalca_one_sag" kp="650" kv="18" ctrlrange="-0.95 1.2" forcerange="-120 90"/>
+    <position name="kalca_yana_sol" joint="kalca_yana_sol" kp="500" kv="14" ctrlrange="-0.3 0.7" forcerange="-60 60"/>
+    <position name="kalca_yana_sag" joint="kalca_yana_sag" kp="500" kv="14" ctrlrange="-0.3 0.7" forcerange="-60 60"/>
+    <position name="diz_sol" joint="diz_sol" kp="600" kv="13" ctrlrange="-0.75 1.5" forcerange="-100 55"/>
+    <position name="diz_sag" joint="diz_sag" kp="600" kv="13" ctrlrange="-0.75 1.5" forcerange="-100 55"/>
+    <position name="arka_bilek_sol" joint="arka_bilek_sol" kp="450" kv="9" ctrlrange="-1 1" forcerange="-70 30"/>
+    <position name="arka_bilek_sag" joint="arka_bilek_sag" kp="450" kv="9" ctrlrange="-1 1" forcerange="-70 30"/>
+  </actuator>
+
+  <sensor>
+    <touch name="bas" site="bas"/>
+    <touch name="on_pati_sol" site="on_pati_sol"/>
+    <touch name="on_pati_sag" site="on_pati_sag"/>
+    <touch name="arka_pati_sol" site="arka_pati_sol"/>
+    <touch name="arka_pati_sag" site="arka_pati_sag"/>
+  </sensor>
+
+  <keyframe>
+    <key name="ayakta" qpos="0 0 0.46738 1 0 0.00261 0 0 0 0.03068 0.00007 0 0.00006 -0.07099 0.00007 0 0.00006 -0.07099 0 -0.00009 0 -0.14348 -0.09399 -0.00006 0 0.00004 -0.00002 -0.00006 0 0.00004 -0.00002"
+         ctrl="-0.02256 0.00815 0.00815 0.00002 0.00002 -0.01084 -0.01084 0 0.00524 0.00254 0.00254 0.00006 0.00006 -0.00704 -0.00704 -0.00274 -0.00274"/>
+  </keyframe>
+</mujoco>

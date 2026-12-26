@@ -1,0 +1,13 @@
+[package]
+name = "evrim-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "evrim-basliksiz"
+
+[dependencies]
+evrim-kontrat.workspace = true
+flate2 = "1"
+libloading = "0.8"
+rayon = "1"
+sha2 = "0.10"
