@@ -51,6 +51,13 @@ fn vertex(in: Vertex) -> Out {
     r *= l; d *= l;
     let p = turn(r, in.position) + 2.0 * (r.w * d.xyz - d.w * r.xyz + cross(r.xyz, d.xyz));
     out.position = position_world_to_clip(p);
+@if(!PREPASS_PIPELINE) {
+    // Kumaş altındaki deri 5 cm geride sayılır: kol kalkınca gömlekten sızan küçük yama, kumaşın arkasında kalır.
+    if in.color.a < 17.5 && in.color.a > 1.5 && in.uv_b.y > 0.0 {
+        let back = position_world_to_clip(p + normalize(p - view.world_position.xyz) * 0.05 * in.uv_b.y);
+        out.position.z = back.z / back.w * out.position.w;
+    }
+}
 @if(PREPASS_PIPELINE) {
     out.world_position = vec4(p, 1.0);
 }

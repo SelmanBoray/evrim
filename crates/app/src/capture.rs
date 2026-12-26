@@ -114,7 +114,8 @@ pub fn run(mut commands: Commands, script: Option<ResMut<Script>>, off: Res<Offs
             match ch { Ok(c) => s.rec = Some(Rec { proc_: Arc::new(Mutex::new(Some(c))), left: (f(2) * 30.0) as u32, acc: 0.0 }), Err(e) => error!("ffmpeg yok: {e}") }
         }
         "olc" => s.bench = Some(Bench { name: w[1].into(), t: vec![], left: f(2).max(2.0), last: Instant::now(), cpu: cpu_time(), clock: sim.cur.as_ref().map(|c| c.clock), wall: Instant::now(), stalls: sim.stalls, gaps: vec![] }),
-        "cik" => { exit.write(AppExit::Success); }
+        // Oyuncunun yolundan çıkar; kayıt yazılamazsa birkaç saniye sonra yine de biter.
+        "cik" => { acts.write(Act::Quit); s.wait = 5.0; }
         x => error!("bilinmeyen adım: {x}"),
     }
     s.steps.pop_front();

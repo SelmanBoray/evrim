@@ -112,4 +112,10 @@ pub trait Engine: Send {
     fn poll(&mut self) -> Option<Arc<Snapshot>>;
     fn progress(&self) -> Arc<Progress>;
     fn ground(&self) -> Arc<Ground>;
+    /// Oyuncunun bilmesi gereken sorun (kayıt yazılamıyor, koşu başka pencerede açık); geçince None olur.
+    fn trouble(&self) -> Option<Arc<str>> { None }
+    /// Kapanışı ister: koşu kaydedilir. Sonucu `closed` söyler; o gelene kadar ekran çizmeyi sürdürür.
+    fn quit(&mut self) {}
+    /// None: sürüyor. Some(true): her şey kayıtlı. Some(false): kaydedilemedi, koşu bellekte duruyor.
+    fn closed(&self) -> Option<bool> { Some(true) }
 }

@@ -1,0 +1,4 @@
+# Windows'ta C çalışma kitaplığı programın içine bağlanır: Visual C++ kurulu olmayan bilgisayarda da program
+# açılır ve fizik motorunun neye gerek duyduğunu söyleyebilir (crates/core/src/mj.rs).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

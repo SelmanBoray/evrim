@@ -231,44 +231,101 @@ pub fn people(names: &[String]) -> Option<Vec<Vec<Raw>>> {
     Some((0..n).map(|_| {
         let (lo, hi) = (r.vec(), r.vec());
         let (nv, ni) = (r.u32(), [r.u32(), r.u32(), r.u32()]);
-        let v: Vec<&[u8]> = r.take(nv * 22).chunks_exact(22).collect();
-        ni.map(|k| {
-            let tri: Vec<u16> = r.take(k * 6).chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        let mut all = Raw::default();
+        for b in r.take(nv * 22).chunks_exact(22) {
+            let u = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as f32 / 65535.0;
+            let s = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 32767.0;
+            all.pos.push(lo + (hi - lo) * Vec3::new(u(0), u(2), u(4)));
+            // Sekizyüzlü normal.
+            let (x, y) = (s(6), s(8));
+            let z = 1.0 - x.abs() - y.abs();
+            let f = (-z).max(0.0);
+            all.nrm.push(Vec3::new(x - f * x.signum(), y - f * y.signum(), z).normalize_or(Vec3::Z));
+            all.uv.push([(map[b[14] as usize] + map[b[15] as usize] * 64 + map[b[16] as usize] * 4096) as f32, b[17] as f32 / 255.0]);
+            all.uv1.push([b[18] as f32 / 255.0, b[21] as f32 / 255.0]);
+            all.col.push([u(10), u(12), b[20] as f32 / 255.0, 2.0 + b[19] as f32]);
+        }
+        let lods = ni.map(|k| r.take(k * 6).chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32).collect::<Vec<_>>());
+        all.idx = lods[0].clone();
+        all.tuck();
+        lods.map(|tri| {
+            let near = tri.len() == all.idx.len();
             let (mut at, mut o) = (vec![u32::MAX; nv], Raw::default());
             for t in tri {
                 let t = t as usize;
                 if at[t] == u32::MAX {
                     at[t] = o.pos.len() as u32;
-                    let b = v[t];
-                    let u = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as f32 / 65535.0;
-                    let s = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 32767.0;
-                    o.pos.push(lo + (hi - lo) * Vec3::new(u(0), u(2), u(4)));
-                    // Sekizyüzlü normal.
-                    let (x, y) = (s(6), s(8));
-                    let z = 1.0 - x.abs() - y.abs();
-                    let f = (-z).max(0.0);
-                    o.nrm.push(Vec3::new(x - f * x.signum(), y - f * y.signum(), z).normalize_or(Vec3::Z));
-                    o.uv.push([(map[b[14] as usize] + map[b[15] as usize] * 64 + map[b[16] as usize] * 4096) as f32, b[17] as f32 / 255.0]);
-                    o.uv1.push([b[18] as f32 / 255.0, b[21] as f32 / 255.0]);
-                    o.col.push([u(10), u(12), b[20] as f32 / 255.0, 2.0 + b[19] as f32]);
+                    o.pos.push(all.pos[t]); o.nrm.push(all.nrm[t]); o.uv.push(all.uv[t]); o.uv1.push(all.uv1[t]); o.col.push(all.col[t]);
                 }
                 o.idx.push(at[t]);
             }
             // Yakın düzey: üçgenler dörde bölünür, yeni köşeler komşu teğet düzlemlere oturur (Phong döşeme).
-            if ni[0] == k { o.refine(); }
+            if near { o.refine(); }
             o
         }).into()
     }).collect())
 }
 pub const PEOPLE_MAPS: &[u8] = include_bytes!("../assets/insan/insan.ktx2");
 
+/// `p`ye üçgenin en yakın noktasının ağırlıkları.
+fn closest(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d00, d01, d11, d20, d21) = (ab.dot(ab), ab.dot(ac), ac.dot(ac), ap.dot(ab), ap.dot(ac));
+    let k = d00 * d11 - d01 * d01;
+    let (v, w) = ((d11 * d20 - d01 * d21) / k.max(1e-14), (d00 * d21 - d01 * d20) / k.max(1e-14));
+    if v >= 0.0 && w >= 0.0 && v + w <= 1.0 { return Vec3::new(1.0 - v - w, v, w); }
+    let e = |x: Vec3, y: Vec3| { let d = y - x; ((p - x).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0) };
+    let (s, t, u) = (e(a, b), e(b, c), e(c, a));
+    [Vec3::new(1.0 - s, s, 0.0), Vec3::new(0.0, 1.0 - t, t), Vec3::new(u, 0.0, 1.0 - u)].into_iter().min_by(|x, y| { let d = |w: &Vec3| p.distance_squared(a * w.x + b * w.y + c * w.z); d(x).total_cmp(&d(y)) }).unwrap()
+}
 impl Raw {
+    fn kind(&self, v: usize) -> u32 { (self.col[v][3] as u32 - 2) / 16 }
+    fn weights(&self, v: usize) -> [(u32, f32); 3] { let id = self.uv[v][0] as u32; [(id & 63, self.uv[v][1]), (id >> 6 & 63, self.uv1[v][0]), (id >> 12, 1.0 - self.uv[v][1] - self.uv1[v][0])] }
+    /// Kumaşın altında kalan deri, üstündeki kumaşla aynı eklemlere bağlanır ve biraz içeri çekilir; yoksa kol
+    /// kalkınca ikisi ayrı bükülür ve deri gömlekten çıkar. Böyle köşenin aile payı alanına 1 yazılır (deride
+    /// boştur): gölgelendirici onu derinlikte geri iter, kalan küçük çıkıntılar da kumaşın önüne geçemez.
+    fn tuck(&mut self) {
+        const DEEP: f32 = 0.008;
+        let cloth: Vec<u32> = (0..self.pos.len() as u32).filter(|v| self.kind(*v as usize) == 1).collect();
+        let mut around = vec![vec![]; self.pos.len()];
+        for t in self.idx.chunks_exact(3).filter(|t| self.kind(t[0] as usize) == 1) { for v in t { around[*v as usize].push([t[0] as usize, t[1] as usize, t[2] as usize]); } }
+        let (lo, hi) = cloth.iter().fold((Vec3::splat(1e9), Vec3::splat(-1e9)), |b, v| (b.0.min(self.pos[*v as usize]), b.1.max(self.pos[*v as usize])));
+        for v in 0..self.pos.len() {
+            let (p, n) = (self.pos[v], self.nrm[v]);
+            if self.kind(v) != 0 || p.cmplt(lo - 0.01).any() || p.cmpgt(hi + 0.01).any() { continue; }
+            // Kenarlardaki iç yüz ters bakar, sayılmaz. Başka uzvun kumaşı da: kol sarkarken el şorta değer.
+            let own = self.weights(v);
+            let kin = |c: usize| self.weights(c).iter().map(|a| own.iter().filter(|b| b.0 == a.0).map(|b| b.1).sum::<f32>().min(a.1)).sum::<f32>() > 0.2;
+            let mut near: Vec<(f32, u32)> = cloth.iter().map(|c| (p.distance_squared(self.pos[*c as usize]), *c)).filter(|c| c.0 < 0.0036 && self.nrm[c.1 as usize].dot(n) > 0.2 && kin(c.1 as usize)).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, t, w, d, m)) = near.iter().take(8).flat_map(|c| &around[c.1 as usize]).filter_map(|t| {
+                let q = t.map(|i| self.pos[i]);
+                let m = (q[1] - q[0]).cross(q[2] - q[0]).normalize_or_zero();
+                let w = closest(p, q);
+                let d = p - (q[0] * w.x + q[1] * w.y + q[2] * w.z);
+                (m.dot(n) > 0.2).then_some((d.length_squared(), t, w, d, m))
+            }).min_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
+            let side = d.dot(m);
+            if side > 0.003 || side < -0.05 || (d - m * side).length() > 0.004 { continue; }
+            let mut s: Vec<(u32, f32)> = vec![];
+            for (i, k) in t.iter().zip(w.to_array()) { for (part, x) in self.weights(*i) { match s.iter_mut().find(|e| e.0 == part) { Some(e) => e.1 += x * k, None => s.push((part, x * k)) } } }
+            s.sort_by(|a, b| b.1.total_cmp(&a.1));
+            s.resize(3, (s[0].0, 0.0));
+            self.uv1[v][1] = 1.0;
+            // Koltuk altında kol derisi göğüs kumaşına değer; ona bağlanırsa kol kalkınca araya perde gerilir.
+            if s.iter().map(|a| own.iter().filter(|b| b.0 == a.0).map(|b| b.1).sum::<f32>().min(a.1)).sum::<f32>() < 0.6 { continue; }
+            let sum: f32 = s.iter().map(|e| e.1).sum();
+            self.uv[v] = [(s[0].0 + s[1].0 * 64 + s[2].0 * 4096) as f32, s[0].1 / sum];
+            self.uv1[v][0] = s[1].1 / sum;
+            self.pos[v] -= m * (DEEP + side).max(0.0);
+        }
+    }
     fn refine(&mut self) {
         let mut mids: std::collections::HashMap<(u32, u32), u32> = default();
         let old = std::mem::take(&mut self.idx);
         for t in old.chunks_exact(3) {
             // Saç, göz, kaş kartları olduğu gibi kalır.
-            if !matches!((self.col[t[0] as usize][3] as u32 - 2) / 16, 0 | 1 | 5) { self.idx.extend(t); continue; }
+            if !matches!(self.kind(t[0] as usize), 0 | 1 | 5) { self.idx.extend(t); continue; }
             let m = [0, 1, 2].map(|k| {
                 let (a, b) = (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3]));
                 *mids.entry((a, b)).or_insert_with(|| {
@@ -280,8 +337,7 @@ impl Raw {
                     self.col.push(std::array::from_fn(|i| (self.col[a][i] + self.col[b][i]) * 0.5));
                     let mut w: Vec<(u32, f32)> = vec![];
                     for v in [a, b] {
-                        let id = self.uv[v][0] as u32;
-                        for (i, x) in [(id & 63, self.uv[v][1]), (id >> 6 & 63, self.uv1[v][0]), (id >> 12, 1.0 - self.uv[v][1] - self.uv1[v][0])] {
+                        for (i, x) in self.weights(v) {
                             if let Some(e) = w.iter_mut().find(|e| e.0 == i) { e.1 += x } else { w.push((i, x)) }
                         }
                     }
@@ -311,6 +367,26 @@ impl Raw {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Gömleğin altındaki deri kumaşa bağlanır; kollar yana kalkınca hiçbir deri üçgeni uzayıp yırtılmaz (şorta
+    /// değen el şorta bağlanırsa böyle olurdu).
+    #[test]
+    fn deri_kumasa_bagli() {
+        let names: Vec<String> = evrim_core::body::all(false).iter().find(|b| b.key == "insansi").unwrap().info.parts.iter().map(|p| p.name.clone()).collect();
+        let part = |n: &str| names.iter().position(|x| x == n).unwrap() as u32;
+        for p in people(&names).unwrap() {
+            let o = &p[1];
+            let skin: Vec<usize> = (0..o.pos.len()).filter(|v| o.kind(*v) == 0).collect();
+            let under: Vec<usize> = skin.iter().copied().filter(|v| o.uv1[*v][1] == 1.0).collect();
+            assert!(under.len() > 60 && under.len() * 3 < skin.len(), "{} / {}", under.len(), skin.len());
+            assert!(skin.iter().all(|v| o.weights(*v).iter().all(|w| w.1 > -0.01)));
+            let (arm, root) = (["ustkol_sol", "onkol_sol", "el_sol"].map(part), Vec3::new(0.0, 0.19, 1.35));
+            let up = |v: usize| { let k: f32 = o.weights(v).iter().filter(|w| arm.contains(&w.0)).map(|w| w.1).sum(); o.pos[v].lerp(root + Quat::from_rotation_x(1.6) * (o.pos[v] - root), k) };
+            for t in o.idx.chunks_exact(3).filter(|t| o.kind(t[0] as usize) == 0) { for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let (a, b) = (a as usize, b as usize);
+                assert!(up(a).distance(up(b)) < o.pos[a].distance(o.pos[b]) * 1.6 + 0.03, "{:?} {:?} uzadı: {:?} {:?}", o.pos[a], o.pos[b], o.weights(a), o.weights(b));
+            } }
+        }
+    }
     /// Kapalı yüzey: her kenar tam iki üçgende, zıt yönlerde geçer; normaller dışa bakar.
     #[test]
     fn deri_kapali_ve_disa_donuk() {

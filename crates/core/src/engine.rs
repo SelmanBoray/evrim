@@ -7,8 +7,10 @@ use crate::world::{Cond, Outcome, TASKS, Task, World};
 use evrim_kontrat::*;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, Ordering::SeqCst}, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Düşen yaratığın bedeni bu kadar daha hesaplanır, sonra donar (s).
@@ -20,9 +22,41 @@ const WATCHERS: usize = 5;
 /// Ekran hiç almazsa biriktirilen en çok tik (16 s).
 const KEEP_TICKS: usize = 8000;
 
+/// Kilitler yalnız işaretçi değişirken tutulur; birleştirme, kopya ve bellek bırakma hep dışarıda olur.
 #[derive(Default)]
-struct Shared { frame: Mutex<Option<Snapshot>>, progress: Mutex<Arc<Progress>>, ground: Mutex<Arc<Ground>>, saved: Mutex<HashMap<(usize, usize), Progress>> }
-enum Msg { Do(Command), Quit }
+struct Shared {
+    frame: Handoff, progress: Mutex<Arc<Progress>>, ground: Mutex<Arc<Ground>>, saved: Mutex<HashMap<(usize, usize), Arc<Progress>>>, trouble: Mutex<Option<Arc<str>>>,
+    /// Kapanış istendi: süren turbo nesli yarıda bırakılır. `closed`: 0 sürüyor, 1 kaydedildi, 2 kaydedilemedi.
+    stop: AtomicBool, closed: AtomicU8,
+}
+impl Shared {
+    fn set<T>(m: &Mutex<T>, x: T) { let old = std::mem::replace(&mut *m.lock().unwrap(), x); drop(old); }
+    fn say(&self, t: Option<String>) { Self::set(&self.trouble, t.map(Into::into)); }
+}
+/// Son karenin simülasyondan ekrana devri. Yazan tektir; okuyan hiç beklemez.
+#[derive(Default)]
+struct Handoff(Mutex<Option<Snapshot>>);
+impl Handoff {
+    /// Kilit o an simülasyondaysa None: ekran elindeki kareyi çizmeyi sürdürür.
+    fn take(&self) -> Option<Snapshot> { self.0.try_lock().ok()?.take() }
+    /// Ekranın almadığı karenin tikleri yenisine eklenir.
+    fn put(&self, mut s: Snapshot) {
+        let old = self.0.lock().unwrap().take();
+        if let (Some(new), Some(Snapshot { run, generation, mode, focus: Some(old), .. })) = (&mut s.focus, old) && (run, generation, mode) == (s.run, s.generation, s.mode) && old.creature == new.creature && old.first_tick + old.ticks.len() as u64 == new.first_tick {
+            let mut t = old.ticks;
+            new.first_tick = old.first_tick;
+            t.append(&mut new.ticks);
+            if t.len() > KEEP_TICKS { let cut = t.len() - KEEP_TICKS; t.drain(..cut); new.first_tick += cut as u64; }
+            new.ticks = t;
+        }
+        Shared::set(&self.0, Some(s));
+    }
+}
+fn reason(e: &std::io::Error) -> String {
+    match e.kind() { ErrorKind::PermissionDenied => "yazma izni yok".into(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "disk dolu".into(), ErrorKind::ReadOnlyFilesystem => "disk salt okunur".into(), _ => e.to_string() }
+}
+/// `Quit`: kaydet, olmazsa koşuyu bırakma. `End`: motor bırakılıyor, son kez dene ve bit.
+enum Msg { Do(Command), Quit, End }
 
 pub struct Simulation { bodies: Arc<Vec<BodyInfo>>, shared: Arc<Shared>, tx: mpsc::Sender<Msg>, thread: Option<std::thread::JoinHandle<()>> }
 
@@ -35,7 +69,7 @@ impl Simulation {
         let ids: Vec<Vec<[u8; 32]>> = bodies.par_iter().map(|b| TASKS.iter().map(|t| save::fingerprint(b, *t)).collect()).collect();
         let shared = Arc::new(Shared::default());
         for (b, body) in bodies.iter().enumerate() { for (s, t) in TASKS.iter().enumerate() {
-            if let Some(p) = save::read(&save::path(&dir, &body.key, t.key()), &ids[b][s], body) { shared.saved.lock().unwrap().insert((b, s), p.progress); }
+            if let Some(p) = save::read(&save::path(&dir, &body.key, t.key()), &ids[b][s], body) { shared.saved.lock().unwrap().insert((b, s), Arc::new(p.progress)); }
         } }
         let (tx, rx) = mpsc::channel();
         let sh = shared.clone();
@@ -45,7 +79,7 @@ impl Simulation {
         let pool = |n: usize, nice: i32, spare: bool| Arc::new(rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("evrim-{i}")).start_handler(move |_| yield_to_screen(nice, spare)).build().expect("iş havuzu"));
         let (watch, pool) = (pool(WATCHERS.min(threads), 1, false), pool(threads, 10, spare));
         let thread = std::thread::Builder::new().name("evrim-sim".into()).spawn(move || Core {
-            bodies, rough_bodies: vec![], load, ids, dir, shared: sh, pool, watch, run: 0, job: None, play: None, turbo: false, paused: false, speed: 1.0, rough: false, focus: 0,
+            bodies, rough_bodies: vec![], load, ids, tags: HashMap::new(), dir, shared: sh, pool, watch, run: 0, job: None, play: None, turbo: false, paused: false, idle: false, speed: 1.0, rough: false, focus: 0,
             ticks: vec![], tick_no: 0, clock: 0.0, gps: 0.0, saved_at: Instant::now(),
         }.main(rx)).expect("simülasyon iş parçacığı");
         Simulation { bodies: infos, shared, tx, thread: Some(thread) }
@@ -53,22 +87,38 @@ impl Simulation {
 }
 impl Default for Simulation { fn default() -> Self { Self::new() } }
 impl Drop for Simulation {
-    /// Koşu kaydedilir, sonra iş parçacığı biter.
-    fn drop(&mut self) { let _ = self.tx.send(Msg::Quit); if let Some(t) = self.thread.take() { let _ = t.join(); } }
+    /// Koşu kaydedilir, sonra iş parçacığı biter. Pencereyi bekletmemek için önce `quit` ve `closed` kullanılır.
+    fn drop(&mut self) { self.shared.stop.store(true, SeqCst); let _ = self.tx.send(Msg::End); if let Some(t) = self.thread.take() { let _ = t.join(); } }
 }
 impl Engine for Simulation {
     fn bodies(&self) -> Arc<Vec<BodyInfo>> { self.bodies.clone() }
-    fn saved(&self, body: usize, skill: usize) -> Option<Progress> { self.shared.saved.lock().unwrap().get(&(body, skill)).cloned() }
+    fn saved(&self, body: usize, skill: usize) -> Option<Progress> { let p = self.shared.saved.lock().unwrap().get(&(body, skill)).cloned(); p.map(|p| (*p).clone()) }
     fn send(&mut self, c: Command) { let _ = self.tx.send(Msg::Do(c)); }
-    fn poll(&mut self) -> Option<Arc<Snapshot>> { self.shared.frame.lock().unwrap().take().map(Arc::new) }
+    fn poll(&mut self) -> Option<Arc<Snapshot>> { self.shared.frame.take().map(Arc::new) }
     fn progress(&self) -> Arc<Progress> { self.shared.progress.lock().unwrap().clone() }
     fn ground(&self) -> Arc<Ground> { self.shared.ground.lock().unwrap().clone() }
+    fn trouble(&self) -> Option<Arc<str>> { self.shared.trouble.lock().unwrap().clone() }
+    fn quit(&mut self) { self.shared.closed.store(0, SeqCst); self.shared.stop.store(true, SeqCst); let _ = self.tx.send(Msg::Quit); }
+    fn closed(&self) -> Option<bool> {
+        match self.shared.closed.load(SeqCst) { 0 if self.thread.as_ref().is_some_and(|t| t.is_finished()) => Some(false), 0 => None, k => Some(k == 1) }
+    }
 }
 
 /// `next`: nesil bitti, sonraki arka planda hazırlanıyor; o gelene kadar eldekiler yürümeyi sürdürür.
-struct Job { body: usize, skill: usize, pop: Population, born: Arc<Vec<Newborn>>, worlds: Vec<World>, t: f64, next: Option<mpsc::Receiver<(Population, Vec<Newborn>)>> }
-/// Çağıran iş parçacığını ekranın arkasına alır (yalnız Linux; başka sistemde etkisizdir): önceliği düşer,
-/// `spare` ise ilk dört işlemciye hiç girmez. Ölçüldü: turboda karelerin %99'u 30 ms yerine 24 ms altında.
+/// `pop` hep son biten neslin sağlam durumudur: sonraki nesil bir kopyada hesaplanır, bitince yerine geçer.
+struct Job { body: usize, skill: usize, pop: Population, born: Arc<Vec<Newborn>>, worlds: Vec<World>, t: f64, next: Option<mpsc::Receiver<Option<Ready>>>, /** kaydın sahipliği; klasör yazılamıyorsa yok */ slot: Option<save::Slot>, /** diskteki nesil */ kept: u32 }
+type Ready = (Population, Vec<Newborn>);
+/// Biten nesilden sonrakini hesaplar. None: hesap çöktü, `pop` olduğu gibi kaldı.
+fn advance(pop: &Population, body: &Arc<Body>, task: &dyn Task, born: &[Newborn], out: &[Outcome]) -> Option<Ready> {
+    catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)] if body.key == "coken" && pop.generation == 2 { panic!("sınama: çöken nesil") }
+        let mut pop = pop.clone();
+        pop.evolve(body, task, born, out);
+        let born = pop.newborns(&body.layout);
+        (pop, born)
+    })).ok()
+}
+/// Çağıran iş parçacığını ekranın arkasına alır: önceliği düşer, `spare` ise Linux'ta ilk dört işlemciye hiç girmez. Ölçüldü: turboda karelerin %99'u 30 ms yerine 24 ms altında.
 fn yield_to_screen(nice: i32, spare: bool) {
     #[cfg(target_os = "linux")] {
         unsafe extern "C" { fn setpriority(which: i32, who: u32, prio: i32) -> i32; fn sched_setaffinity(pid: i32, size: usize, mask: *const u64) -> i32; }
@@ -77,58 +127,93 @@ fn yield_to_screen(nice: i32, spare: bool) {
         // 0: yalnız bu iş parçacığı. Başarısız olurlarsa yalnız öncelik eşit kalır.
         unsafe { setpriority(0, 0, nice); if spare { sched_setaffinity(0, std::mem::size_of_val(&mask), mask.as_ptr()); } }
     }
-    #[cfg(not(target_os = "linux"))] let _ = (nice, spare);
+    #[cfg(windows)] {
+        #[link(name = "kernel32")]
+        unsafe extern "system" { fn GetCurrentThread() -> *mut std::ffi::c_void; fn SetThreadPriority(t: *mut std::ffi::c_void, p: i32) -> i32; }
+        unsafe { SetThreadPriority(GetCurrentThread(), if nice > 1 { -2 } else { -1 }); }      // THREAD_PRIORITY_LOWEST, BELOW_NORMAL
+    }
 }
-/// Şampiyon gösterisi: her turda yeni başlangıç ve itmeler.
-struct Play { world: World, round: u64 }
+/// Şampiyon gösterisi: her turda yeni başlangıç ve itmeler. `info`: sahnedeki şampiyonun kendisi; bu sırada
+/// arkada yeni bir şampiyon seçilse de sıradaki tura kadar değişmez.
+struct Play { world: World, round: u64, info: Champion, support: f32, family: u32 }
 
 struct Core {
-    bodies: Vec<Arc<Body>>, rough_bodies: Vec<Arc<Body>>, load: fn(bool) -> Vec<Body>, ids: Vec<Vec<[u8; 32]>>, dir: PathBuf, shared: Arc<Shared>, pool: Arc<rayon::ThreadPool>, watch: Arc<rayon::ThreadPool>,
-    run: u64, job: Option<Job>, play: Option<Play>, turbo: bool, paused: bool, speed: f64, rough: bool, focus: usize,
+    bodies: Vec<Arc<Body>>, rough_bodies: Vec<Arc<Body>>, load: fn(bool) -> Vec<Body>, ids: Vec<Vec<[u8; 32]>>, /** sınav kimlikleri, gerektikçe */ tags: HashMap<(usize, usize), u64>, dir: PathBuf, shared: Arc<Shared>, pool: Arc<rayon::ThreadPool>, watch: Arc<rayon::ThreadPool>,
+    run: u64, job: Option<Job>, play: Option<Play>, turbo: bool, paused: bool, /** koşu menüde: kaydı yazılamadığı için bellekte bekliyor */ idle: bool, speed: f64, rough: bool, focus: usize,
     /// Odaktaki beynin henüz yayımlanmamış tikleri; tick_no motorun ömrü boyunca artar.
     ticks: Vec<Vec<u8>>, tick_no: u64, clock: f64, gps: f32, saved_at: Instant,
 }
 
 impl Core {
     fn main(mut self, rx: mpsc::Receiver<Msg>) {
-        let (mut last, mut debt) = (Instant::now(), 0.0);
+        let mut pace = (Instant::now(), 0.0);
         loop {
-            loop {
-                // yapacak iş yoksa komut beklenir, işlemci harcanmaz
-                let m = if self.job.is_none() || self.paused { rx.recv_timeout(Duration::from_millis(200)) } else { rx.try_recv().map_err(|e| match e { mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout, _ => mpsc::RecvTimeoutError::Disconnected }) };
-                match m {
-                    Ok(Msg::Do(c)) => { self.command(c); self.publish(); }
-                    Ok(Msg::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => { self.settle(true); self.save(); return; }
-                    Err(_) => break,
-                }
-            }
-            self.settle(false);
-            if self.job.is_none() || self.paused { last = Instant::now(); debt = 0.0; continue; }
-            if self.turbo && self.play.is_none() { self.generation(); last = Instant::now(); debt = 0.0; continue; }
-            let now = Instant::now();
-            debt += (now - last).as_secs_f64() * self.speed / CTRL_DT;
-            last = now;
-            let mut done = 0;
-            while debt >= 1.0 && done < 64 && now.elapsed().as_secs_f64() < 0.014 { self.frame(); debt -= 1.0; done += 1; }
-            if debt > 2.0 { debt = 0.0; }                        // yetişemiyorsa borç silinir, ekran akıcı kalır
-            if done > 0 { self.publish(); }
-            std::thread::sleep(Duration::from_secs_f64(((1.0 - debt) * CTRL_DT / self.speed.max(0.05)).clamp(0.0005, 0.02)));
+            match catch_unwind(AssertUnwindSafe(|| self.turn(&rx, &mut pace))) { Ok(true) => {} Ok(false) => return, Err(_) => self.crashed() }
         }
     }
+    /// Bir hesap çöktü: son sağlam nesil kaydedilir, koşu durur, oyuncu öğrenir. Program sürer.
+    fn crashed(&mut self) {
+        if let Some(j) = &mut self.job { j.next = None; }
+        let kept = catch_unwind(AssertUnwindSafe(|| self.save())).unwrap_or(false);
+        (self.job, self.play, self.turbo, self.idle) = (None, None, false, false);
+        self.ticks.clear();
+        self.run += 1;
+        self.shared.say(Some(if kept { "Benzetim beklenmedik biçimde durdu. Koşu son biten nesliyle kayıtlı, menüden sürdürülebilir." } else { "Benzetim beklenmedik biçimde durdu ve koşu kaydedilemedi. Son kayıt duruyor." }.into()));
+        self.publish();
+    }
+    /// false: motor kapandı.
+    fn turn(&mut self, rx: &mpsc::Receiver<Msg>, (last, debt): &mut (Instant, f64)) -> bool {
+        loop {
+            // yapacak iş yoksa komut beklenir, işlemci harcanmaz
+            let m = if self.resting() { rx.recv_timeout(Duration::from_millis(200)) } else { rx.try_recv().map_err(|e| match e { mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout, _ => mpsc::RecvTimeoutError::Disconnected }) };
+            match m {
+                Ok(Msg::Do(c)) => { self.command(c); self.publish(); }
+                Ok(Msg::Quit) => {
+                    self.settle(true);
+                    let ok = self.save();
+                    self.shared.stop.store(false, SeqCst);
+                    self.shared.closed.store(if ok { 1 } else { 2 }, SeqCst);
+                    if ok { return false; }
+                    // yarıda kesilen turbo nesli baştan koşar
+                    if self.turbo && let Some(j) = &mut self.job { let body = self.bodies[j.body].clone(); self.pool.install(|| j.next(&body)); }
+                }
+                Ok(Msg::End) | Err(mpsc::RecvTimeoutError::Disconnected) => { self.settle(true); self.save(); return false; }
+                Err(_) => break,
+            }
+        }
+        self.settle(false);
+        if self.resting() { (*last, *debt) = (Instant::now(), 0.0); return true; }
+        if self.turbo && self.play.is_none() { self.generation(); (*last, *debt) = (Instant::now(), 0.0); return true; }
+        let now = Instant::now();
+        *debt += (now - *last).as_secs_f64() * self.speed / CTRL_DT;
+        *last = now;
+        let mut done = 0;
+        while *debt >= 1.0 && done < 64 && now.elapsed().as_secs_f64() < 0.014 { self.frame(); *debt -= 1.0; done += 1; }
+        if *debt > 2.0 { *debt = 0.0; }                          // yetişemiyorsa borç silinir, ekran akıcı kalır
+        if done > 0 { self.publish(); }
+        std::thread::sleep(Duration::from_secs_f64(((1.0 - *debt) * CTRL_DT / self.speed.max(0.05)).clamp(0.0005, 0.02)));
+        true
+    }
+    fn resting(&self) -> bool { self.job.is_none() || self.paused || self.idle }
 
     fn command(&mut self, c: Command) {
         match c {
             Command::Start { body, skill, fresh } => {
                 if body >= self.bodies.len() || skill >= TASKS.len() { return; }
                 self.settle(true);
-                self.save();
-                (self.job, self.play, self.paused, self.focus, self.gps) = (None, None, false, 0, 0.0);
+                self.shared.say(None);
+                let kept = self.save();
+                (self.play, self.paused, self.idle, self.focus, self.gps) = (None, false, false, 0, 0.0);
                 self.ticks.clear();
-                self.start(body, skill, fresh);
+                // kaydı yazılamamış koşu isteniyorsa bellektekiyle sürer
+                if !kept && !fresh && self.job.as_ref().is_some_and(|j| (j.body, j.skill) == (body, skill)) { self.run += 1; } else {
+                    self.job = None;                             // aynı kayda yeniden başlanıyorsa kilidi önce bırakılır
+                    self.start(body, skill, fresh);
+                }
             }
-            Command::Stop => { self.settle(true); self.save(); (self.job, self.play, self.turbo) = (None, None, false); self.run += 1; }
+            Command::Stop => { self.settle(true); if self.save() { self.job = None; } (self.play, self.turbo, self.idle) = (None, false, self.job.is_some()); self.run += 1; }
             Command::Pause(p) => self.paused = p,
-            Command::Speed(s) => self.speed = (s as f64).clamp(0.05, 32.0),
+            Command::Speed(s) => if s.is_finite() { self.speed = (s as f64).clamp(0.05, 32.0) },
             Command::Turbo(t) => { self.settle(true); if self.turbo && !t { self.save(); } if t { self.play = None; } self.turbo = t; self.ticks.clear(); }
             Command::PlayChampion(on) => { self.play = None; self.focus = 0; self.ticks.clear(); if on { self.show(0); } }
             Command::Focus(i) => { self.focus = i; self.ticks.clear(); }
@@ -140,37 +225,51 @@ impl Core {
             Command::Poke { dv, .. } => if let Some(p) = &mut self.play && dv.iter().all(|x| x.is_finite()) { p.world.poke(dv.map(|x| x.clamp(-5.0, 5.0) as f64)); },
         }
         // yalnız değişince: ekran her yeni zemini baştan örer
-        let (rough, mut g) = (self.play.is_some() && self.rough, self.shared.ground.lock().unwrap());
-        if rough == g.blocks.is_empty() { *g = Arc::new(self.play.as_ref().filter(|_| rough).map(|p| p.world.body.ground.clone()).unwrap_or_default()); }
+        let rough = self.play.is_some() && self.rough;
+        if rough == self.shared.ground.lock().unwrap().blocks.is_empty() { Shared::set(&self.shared.ground, Arc::new(self.play.as_ref().filter(|_| rough).map(|p| p.world.body.ground.clone()).unwrap_or_default())); }
     }
 
     fn start(&mut self, b: usize, s: usize, fresh: bool) {
         let (body, task) = (self.bodies[b].clone(), TASKS[s]);
         let path = save::path(&self.dir, &body.key, task.key());
-        let mut pop = if fresh { None } else { save::read(&path, &self.ids[b][s], &body) };
-        let mut note = None;
-        if pop.is_none() && path.exists() {
+        self.run += 1;
+        let slot = match save::Slot::open(&path) {
+            Ok(s) => Some(s),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => { self.shared.say(Some("Bu koşu başka bir EVRİM penceresinde açık. Önce onu kapat ya da başka bir beden seç.".into())); return; }
+            Err(_) => None,                                      // yazılamayan klasör: ilk kayıt denemesi söyler
+        };
+        let old = save::open(&path, &self.ids[b][s], &body);
+        let (mut note, mut kept) = (None, 0);
+        // ilk neslini bitirmemiş kayıt yalnız bir tohumdur, yedeklenmez
+        if path.exists() && (old.is_none() || fresh && old.as_ref().is_some_and(|p| p.0.generation > 1)) {
             // kenara alınamayan kaydın üstüne yazılmaz: koşu başlamaz
-            match save::set_aside(&path) {
+            match slot.as_ref().map_or(Err(ErrorKind::PermissionDenied.into()), |s| s.set_aside()) {
                 Ok(p) => if !fresh { note = Some((1, format!("Eski kayıt bu kurallarla sürmüyor, kenara alındı: {}", p.file_name().unwrap().to_string_lossy()))) },
-                Err(e) => { eprintln!("kayıt kenara alınamadı: {e}"); return; }
+                Err(e) => { self.shared.say(Some(format!("Koşu başlamadı: eski kayıt kenara alınamadı ({}).", reason(&e)))); return; }
             }
         }
-        let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-        let mut pop = pop.take().unwrap_or_else(|| Population::new(&body.layout, mix(seed), Tuning::default(), 1.0));
+        let tag = *self.tags.entry((b, s)).or_insert_with(|| self.pool.install(|| save::exam_tag(&body, task)));
+        let mut pop = match old.filter(|_| !fresh) {
+            // rekor başka bir sınavla alınmışsa bugünküyle yeniden ölçülür, yoksa yeni adaylarla karşılaştırılamaz
+            Some((mut p, was)) => { if was == tag { kept = p.generation; } else { self.pool.install(|| save::remeasure(&mut p, &body, task)); } p }
+            None => {
+                let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+                Population::new(&body.layout, mix(seed), Tuning::default(), 1.0)
+            }
+        };
         pop.progress.notes.extend(note);
-        *self.shared.progress.lock().unwrap() = Arc::new(pop.progress.clone());
-        self.run += 1;
-        let mut job = Job { body: b, skill: s, pop, born: Arc::default(), worlds: vec![], t: 0.0, next: None };
+        Shared::set(&self.shared.progress, Arc::new(pop.progress.clone()));
+        let mut job = Job { body: b, skill: s, pop, born: Arc::default(), worlds: vec![], t: 0.0, next: None, slot, kept };
         self.pool.install(|| job.next(&body));
         self.job = Some(job);
+        self.save();                                             // yazılamayan klasör daha ilk anda anlaşılsın
     }
     fn show(&mut self, round: u64) {
         let Some(j) = &self.job else { return };
         let Some(best) = &j.pop.best else { return };
         let body = if self.rough { self.rough_bodies.get(j.body).unwrap_or(&self.bodies[j.body]) } else { &self.bodies[j.body] };
         self.ticks.clear();                                      // eski turun tikleri yeni beyne yazılmasın
-        self.play = Some(Play { world: World::new(body, &best.genome, Cond { seed: mix(0x90 + round), support: best.support as f64 }), round });
+        self.play = Some(Play { world: World::new(body, &best.genome, Cond { seed: mix(0x90 + round), support: best.support as f64 }), round, info: best.info.clone(), support: best.support, family: j.pop.families[0].id });
     }
 
     /// Bir kontrol adımı.
@@ -193,8 +292,8 @@ impl Core {
         j.t += CTRL_DT;
         if j.next.is_none() && (j.t >= task.duration() - 1e-9 || j.worlds.iter().all(|w| w.fallen >= FALL)) {
             let out: Vec<Outcome> = j.worlds.iter().map(|w| w.outcome(task)).collect();
-            let (body, mut pop, born, (tx, rx)) = (self.bodies[j.body].clone(), j.pop.clone(), j.born.clone(), mpsc::channel());
-            self.pool.spawn(move || { pop.evolve(&body, task, &born, &out); let born = pop.newborns(&body.layout); let _ = tx.send((pop, born)); });
+            let (body, pop, born, (tx, rx)) = (self.bodies[j.body].clone(), j.pop.clone(), j.born.clone(), mpsc::channel());
+            self.pool.spawn(move || { let _ = tx.send(advance(&pop, &body, task, &born, &out)); });
             j.next = Some(rx);
         }
     }
@@ -202,14 +301,14 @@ impl Core {
     fn settle(&mut self, wait: bool) {
         let Some(j) = &mut self.job else { return };
         let Some(rx) = &j.next else { return };
-        let got = if wait { rx.recv().ok() } else { match rx.try_recv() { Err(mpsc::TryRecvError::Empty) => return, r => r.ok() } };
+        let got = if wait { rx.recv().ok() } else { match rx.try_recv() { Err(mpsc::TryRecvError::Empty) => return, r => r.ok() } }.flatten();
         j.next = None;
-        let Some((pop, born)) = got else { return };             // hazırlık çöktüyse nesil baştan koşar
+        let Some((pop, born)) = got else { self.crashed(); return };
         (j.pop, j.born, j.t) = (pop, Arc::new(born), 0.0);
         let body = self.bodies[j.body].clone();
         self.watch.install(|| evolve::prepare(&mut j.worlds, &body, &j.born, j.pop.cond()));
         if self.play.is_none() { self.ticks.clear(); }
-        *self.shared.progress.lock().unwrap() = Arc::new(j.pop.progress.clone());
+        Shared::set(&self.shared.progress, Arc::new(j.pop.progress.clone()));
         self.save();
     }
     /// Turbo: bütün nesil bir çırpıda.
@@ -217,7 +316,13 @@ impl Core {
         let t0 = Instant::now();
         let Some(j) = &mut self.job else { return };
         let (body, task) = (self.bodies[j.body].clone(), TASKS[j.skill]);
-        let out = self.pool.install(|| { let c = j.pop.cond(); evolve::evaluate(&mut j.worlds, &body, task, &j.born, c) });
+        let stop = &self.shared.stop;
+        // evolve::evaluate ile aynı iş; kapanış istenirse sıradaki yaratıklar koşmaz ve yarım nesil sayılmaz
+        let out: Option<Vec<Outcome>> = self.pool.install(|| {
+            evolve::prepare(&mut j.worlds, &body, &j.born, j.pop.cond());
+            j.worlds.par_iter_mut().with_max_len(1).map(|w| (!stop.load(SeqCst)).then(|| w.run(task))).collect()
+        });
+        let Some(out) = out else { return };
         j.t = task.duration();
         self.publish();
         self.finish(out);
@@ -227,23 +332,48 @@ impl Core {
     fn finish(&mut self, out: Vec<Outcome>) {
         let Some(j) = &mut self.job else { return };
         let (body, task) = (self.bodies[j.body].clone(), TASKS[j.skill]);
-        self.pool.install(|| { j.pop.evolve(&body, task, &j.born, &out); j.next(&body); });
+        let Some((pop, born)) = self.pool.install(|| advance(&j.pop, &body, task, &j.born, &out)) else { self.crashed(); return };
+        (j.pop, j.born, j.t) = (pop, Arc::new(born), 0.0);
+        self.pool.install(|| evolve::prepare(&mut j.worlds, &body, &j.born, j.pop.cond()));
         self.ticks.clear();
-        *self.shared.progress.lock().unwrap() = Arc::new(j.pop.progress.clone());
+        Shared::set(&self.shared.progress, Arc::new(j.pop.progress.clone()));
         if !self.turbo || self.saved_at.elapsed().as_secs() >= 5 { self.save(); }
     }
-    fn save(&mut self) {
+    /// true: koşunun son biten nesli diskte (ya da yazılacak bir şey yok). Yazılamayan nesil menüde kayıtlı görünmez.
+    fn save(&mut self) -> bool {
         self.saved_at = Instant::now();
-        let Some(j) = &self.job else { return };
-        if j.pop.generation == 1 { return; }
-        let p = save::path(&self.dir, &self.bodies[j.body].key, TASKS[j.skill].key());
-        if let Err(e) = save::write(&p, &self.ids[j.body][j.skill], &j.pop) { eprintln!("kayıt yazılamadı: {}: {e}", p.display()); }
-        self.shared.saved.lock().unwrap().insert((j.body, j.skill), j.pop.progress.clone());
+        let Some(j) = &mut self.job else { return true };
+        if j.kept == j.pop.generation { return true; }
+        let (key, p) = ((j.body, j.skill), save::path(&self.dir, &self.bodies[j.body].key, TASKS[j.skill].key()));
+        let tag = self.tags.get(&key).copied().unwrap_or(0);
+        let done = (|| {
+            if j.slot.is_none() {
+                // klasör sonradan yazılır oldu: arada yazılmış bir kayıt varsa üstüne yazılmaz
+                let s = save::Slot::open(&p)?;
+                if p.exists() { s.set_aside()?; }
+                j.slot = Some(s);
+            }
+            j.slot.as_ref().unwrap().write(&self.ids[j.body][j.skill], tag, &j.pop)
+        })();
+        match done {
+            Ok(()) => {
+                j.kept = j.pop.generation;
+                Shared::set(&self.shared.trouble, None);
+                let p = Arc::new(j.pop.progress.clone());
+                self.shared.saved.lock().unwrap().insert(key, p);
+                true
+            }
+            Err(e) => {
+                let dir = std::path::absolute(&self.dir).unwrap_or(self.dir.clone());
+                self.shared.say(Some(format!("Koşu kaydedilemiyor: {} ({})", dir.display(), reason(&e))));
+                false
+            }
+        }
     }
 
     fn publish(&mut self) {
         let mut s = Snapshot { run: self.run, mode: Mode::Idle, body: 0, skill: 0, generation: 0, time: 0.0, duration: 0.0, paused: self.paused, clock: self.clock, creatures: vec![], poses: vec![], focus: None, gens_per_s: self.gps, support: 0.0 };
-        if let Some(j) = &self.job {
+        if let Some(j) = self.job.as_ref().filter(|_| !self.idle) {
             let task: &dyn Task = TASKS[j.skill];
             (s.body, s.skill, s.generation, s.support) = (j.body, j.skill, j.pop.generation, j.pop.support as f32);
             let mut add = |w: &World, id: u64, family: u32| {
@@ -252,9 +382,8 @@ impl Core {
                 w.poses(&mut s.poses);
             };
             let seen = if let Some(p) = &self.play {
-                let b = j.pop.best.as_ref().unwrap();
-                add(&p.world, b.info.id, j.pop.families[0].id);
-                (s.mode, s.time, s.duration, s.generation, s.support) = (Mode::Champion, p.world.t as f32, SHOW as f32, b.info.generation, b.support);
+                add(&p.world, p.info.id, p.family);
+                (s.mode, s.time, s.duration, s.generation, s.support) = (Mode::Champion, p.world.t as f32, SHOW as f32, p.info.generation, p.support);
                 Some((0, &p.world))
             } else {
                 for (w, n) in j.worlds.iter().zip(j.born.iter()) { add(w, n.id, j.pop.families[n.family].id); }
@@ -268,16 +397,7 @@ impl Core {
                     energy_uj: (w.brain.energy_j() * 1e6) as f32, rate_hz: w.brain.rate_hz() as f32 }
             });
         }
-        let mut slot = self.shared.frame.lock().unwrap();
-        // ekranın almadığı karenin tikleri yenisine eklenir
-        if let (Some(new), Some(Snapshot { run, generation, mode, focus: Some(old), .. })) = (&mut s.focus, slot.take()) && (run, generation, mode) == (s.run, s.generation, s.mode) && old.creature == new.creature && old.first_tick + old.ticks.len() as u64 == new.first_tick {
-            let mut t = old.ticks;
-            new.first_tick = old.first_tick;
-            t.append(&mut new.ticks);
-            if t.len() > KEEP_TICKS { let cut = t.len() - KEEP_TICKS; t.drain(..cut); new.first_tick += cut as u64; }
-            new.ticks = t;
-        }
-        *slot = Some(s);
+        self.shared.frame.put(s);
     }
 }
 impl Job {
@@ -285,5 +405,72 @@ impl Job {
         self.born = Arc::new(self.pop.newborns(&body.layout));
         evolve::prepare(&mut self.worlds, body, &self.born, self.pop.cond());
         self.t = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn shot(first_tick: u64, n: usize) -> Snapshot {
+        Snapshot { run: 1, mode: Mode::Watch, body: 0, skill: 0, generation: 1, time: 0.0, duration: 1.0, paused: false, clock: 0.0, creatures: vec![], poses: vec![], focus: Some(Focus { first_tick, ticks: vec![vec![1; 8]; n], ..Default::default() }), gens_per_s: 0.0, support: 0.0 }
+    }
+    /// Simülasyon kilidi tutarken ekran beklemez; bekleyen kare sonra eksiksiz gelir.
+    #[test]
+    fn reader_never_waits() {
+        let h = Handoff::default();
+        h.put(shot(0, 5));
+        let held = h.0.lock().unwrap();
+        std::thread::scope(|s| s.spawn(|| { let t = Instant::now(); assert!(h.take().is_none()); assert!(t.elapsed() < Duration::from_millis(100)); }).join().unwrap());
+        drop(held);
+        h.put(shot(5, 3));
+        let f = h.take().unwrap().focus.unwrap();
+        assert_eq!((f.first_tick, f.ticks.len()), (0, 8));
+        assert!(h.take().is_none());
+        // uzun birikim: en yeni tikler kalır, numarası tutar
+        h.put(shot(0, KEEP_TICKS));
+        h.put(shot(KEEP_TICKS as u64, 10));
+        let f = h.take().unwrap().focus.unwrap();
+        assert_eq!((f.first_tick, f.ticks.len()), (10, KEEP_TICKS));
+    }
+    /// Uzun birleştirmeler sürerken yapılan her sorgu hemen döner.
+    #[test]
+    fn poll_during_long_merges() {
+        let h = Handoff::default();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| { let mut k = 0; while !stop.load(SeqCst) { h.put(shot(k, KEEP_TICKS / 2)); k += KEEP_TICKS as u64 / 2; } });
+            let mut worst = Duration::ZERO;
+            let mut got = 0;
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_millis(500) { let t = Instant::now(); let x = h.take(); worst = worst.max(t.elapsed()); got += x.is_some() as u32; drop(x); std::thread::sleep(Duration::from_millis(4)); }
+            stop.store(true, SeqCst);
+            assert!(got > 0 && worst < Duration::from_millis(100), "{got} kare, en uzun {worst:?}");
+        });
+    }
+    fn faulty(rough: bool) -> Vec<Body> { let mut b = body::stand_in(rough); b.key = "coken".into(); vec![b] }
+    /// Nesil hesabı çökerse program ve son sağlam nesil kalır; izlerken de turboda da.
+    #[test]
+    fn crash_keeps_the_last_good_generation() {
+        for turbo in [false, true] {
+            let dir = std::env::temp_dir().join(format!("evrim-sinama-coken-{turbo}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut e = Simulation::at(dir.clone(), faulty);
+            e.send(Command::Start { body: 0, skill: 0, fresh: true });
+            e.send(Command::Speed(32.0));
+            e.send(Command::Turbo(turbo));
+            let (t, mut run) = (Instant::now(), 0);
+            loop {
+                assert!(t.elapsed() < Duration::from_secs(90), "koşu durmadı");
+                if let Some(s) = e.poll() { if s.mode == Mode::Idle && run > 0 { assert!(s.run > run); break; } if s.mode != Mode::Idle { run = s.run; } }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(e.trouble().unwrap().contains("son biten nesliyle kayıtlı"));
+            assert_eq!(e.saved(0, 0).unwrap().stats.len(), 1);
+            // motor hâlâ komut dinler, kayıt sürdürülebilir
+            e.send(Command::Start { body: 0, skill: 0, fresh: false });
+            while e.poll().is_none_or(|s| s.generation != 2) { assert!(t.elapsed() < Duration::from_secs(90)); std::thread::sleep(Duration::from_millis(5)); }
+            drop(e);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

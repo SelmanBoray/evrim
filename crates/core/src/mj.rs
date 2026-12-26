@@ -1,12 +1,13 @@
 //! MuJoCo 4.2'ye ince bağ: kitaplığı açar, model ve veri belleğini Rust dilimleri olarak gösterir.
 //!
-//! Paylaşımlı kitaplık programın içindedir (mujoco/*.gz). İlk açılışta önbellek klasörüne çıkarılır,
-//! her açılışta SHA-256 özeti denetlenir. Derlemede ağ, C derleyicisi ya da kurulum gerekmez.
+//! Paylaşımlı kitaplık programın içindedir (mujoco/*.gz) ve yalnız özeti denetlenmiş baytlar yüklenir: Linux'ta
+//! diske hiç yazılmadan bellekten, Windows'ta yükleme bitene dek kimsenin değiştiremeyeceği biçimde açık tutulan
+//! dosyadan. Derlemede ağ, C derleyicisi ya da kurulum gerekmez.
 use crate::mj_ofset as o;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -30,7 +31,7 @@ struct Api {
     forward: unsafe extern "C" fn(P, P),
     id2name: unsafe extern "C" fn(P, c_int, c_int) -> *const c_char,
     object_velocity: unsafe extern "C" fn(P, P, c_int, c_int, *mut f64, c_int),
-    _lib: libloading::Library,
+    _lib: libloading::Library, _file: Option<std::fs::File>,
 }
 unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
@@ -41,41 +42,83 @@ extern "C" fn fatal(msg: *const c_char) {
     std::process::abort()
 }
 
-fn api() -> &'static Api {
-    static API: OnceLock<Api> = OnceLock::new();
-    API.get_or_init(|| open().unwrap_or_else(|e| panic!("MuJoCo açılamadı: {e}")))
-}
-
-fn cache_dir() -> PathBuf {
-    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let base = if cfg!(windows) { var("LOCALAPPDATA") } else { var("XDG_CACHE_HOME").or(var("HOME").map(|h| h.join(".cache"))) };
-    base.unwrap_or_else(std::env::temp_dir).join("evrim").join(format!("mujoco-4.2.0-{}", &LIB.1[..12]))
-}
+static API: OnceLock<Result<Api, String>> = OnceLock::new();
+/// Bu makinede fizik çalışır mı? Hata iletisi oyuncuya olduğu gibi gösterilebilir. Program açılırken bir kez
+/// sorulur; sorulmazsa ilk kullanımda aynı iletiyle panik olur.
+pub fn ready() -> Result<(), String> { API.get_or_init(open).as_ref().map(|_| ()).map_err(Clone::clone) }
+fn api() -> &'static Api { API.get_or_init(open).as_ref().unwrap_or_else(|e| panic!("{e}")) }
 
 fn intact(bytes: &[u8]) -> bool { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() == LIB.1 }
+fn unpack() -> Result<Vec<u8>, String> {
+    let mut lib = Vec::new();
+    flate2::read::GzDecoder::new(LIB.2).read_to_end(&mut lib).map_err(|e| e.to_string())?;
+    if intact(&lib) { Ok(lib) } else { Err("gömülü kitaplığın özeti tutmuyor; program dosyası bozuk".into()) }
+}
+fn dlopen(p: &Path) -> Result<libloading::Library, String> { unsafe { libloading::Library::new(p) }.map_err(|e| format!("{}: {e}", p.display())) }
 
-/// Kitaplığın diskteki yolu; yoksa ya da bozuksa gömülü kopyadan yeniden yazar.
-fn unpack() -> Result<PathBuf, String> {
-    let write = |dir: PathBuf| -> Result<PathBuf, String> {
-        let path = dir.join(LIB.0);
-        if std::fs::read(&path).is_ok_and(|b| intact(&b)) { return Ok(path); }
-        let mut lib = Vec::new();
-        flate2::read::GzDecoder::new(LIB.2).read_to_end(&mut lib).map_err(|e| e.to_string())?;
-        if !intact(&lib) { return Err("gömülü kitaplığın özeti tutmuyor".into()); }
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        // iki süreç aynı anda açılabilir: her biri kendi adına yazar, sonra yerine koyar
-        let tmp = dir.join(format!("{}.{}.tmp", LIB.0, std::process::id()));
-        std::fs::write(&tmp, &lib).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-        Ok(path)
+/// Denetlenen baytların kendisini yükler. İkinci değer, kitaplık yaşadıkça açık kalması gereken dosyadır.
+#[cfg(target_os = "linux")]
+fn load() -> Result<(libloading::Library, Option<std::fs::File>), String> {
+    use std::{io::Write, os::{fd::{AsRawFd, FromRawFd}, unix::fs::DirBuilderExt}};
+    unsafe extern "C" { fn memfd_create(name: *const c_char, flags: u32) -> c_int; fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int; }
+    let lib = unpack()?;
+    let fd = unsafe { memfd_create(c"libmujoco".as_ptr(), 3) };      // 3: CLOEXEC | ALLOW_SEALING
+    if fd >= 0 {
+        let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+        // 1033: F_ADD_SEALS; 15: içerik ve boy artık değişmez
+        if f.write_all(&lib).is_ok() && unsafe { fcntl(fd, 1033, 15 as c_int) } == 0 && let Ok(l) = dlopen(Path::new(&format!("/proc/self/fd/{}", f.as_raw_fd()))) { return Ok((l, Some(f))); }
+    }
+    // Bellekten yüklemeye izin vermeyen sistem: yalnız bize açık, bu çalışmaya özel yeni bir klasör. Yüklenince silinir.
+    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let mut why = String::new();
+    for base in [var("XDG_RUNTIME_DIR"), var("XDG_CACHE_HOME"), var("HOME").map(|h| h.join(".cache")), Some(std::env::temp_dir())].into_iter().flatten() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = base.join(format!("evrim-mujoco-{}-{now}", std::process::id()));
+        if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&dir) { why = format!("{}: {e}", dir.display()); continue; }
+        let file = dir.join(LIB.0);
+        let got = std::fs::write(&file, &lib).map_err(|e| e.to_string()).and_then(|_| dlopen(&file));
+        let _ = std::fs::remove_dir_all(&dir);
+        match got { Ok(l) => return Ok((l, None)), Err(e) => why = e }
+    }
+    Err(why)
+}
+#[cfg(windows)]
+fn load() -> Result<(libloading::Library, Option<std::fs::File>), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map_or_else(std::env::temp_dir, Into::into);
+    let dir = base.join("evrim").join(format!("mujoco-4.2.0-{}", &LIB.1[..12]));
+    let path = dir.join(LIB.0);
+    // Başkası okuyabilir ama yazamaz, silemez, adını değiştiremez (1: FILE_SHARE_READ): denetlenen dosya yüklenendir.
+    let locked = || -> Option<std::fs::File> {
+        let mut f = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).ok()?;
+        let mut b = Vec::new();
+        f.read_to_end(&mut b).ok()?;
+        intact(&b).then_some(f)
     };
-    write(cache_dir()).or_else(|_| write(std::env::temp_dir().join(format!("evrim-mujoco-{}", &LIB.1[..12]))))
+    let file = match locked() {
+        Some(f) => f,
+        None => {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            // iki süreç aynı anda açılabilir: her biri kendi adına yazar, sonra yerine koyar
+            let tmp = dir.join(format!("{}.{}.tmp", LIB.0, std::process::id()));
+            let put = std::fs::write(&tmp, unpack()?).and_then(|_| std::fs::rename(&tmp, &path));
+            if put.is_err() { let _ = std::fs::remove_file(&tmp); }
+            locked().ok_or_else(|| format!("{} yazılamadı{}", path.display(), put.err().map_or(String::new(), |e| format!(": {e}"))))?
+        }
+    };
+    // Eksik çalışma kitaplığını Windows yalnız "modül bulunamadı" diye bildirir; hangisi olduğu tek tek denenir.
+    let lib = dlopen(&path).map_err(|e| {
+        let gone: Vec<&str> = ["VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "MSVCP140.dll", "MSVCP140_ATOMIC_WAIT.dll"].into_iter().filter(|n| unsafe { libloading::Library::new(n) }.is_err()).collect();
+        if gone.is_empty() { e } else { format!("Bilgisayarda güncel Microsoft Visual C++ çalışma kitaplığı yok (eksik: {}).\n\nÜcretsiz kurulum: https://aka.ms/vs/17/release/vc_redist.x64.exe\nKurduktan sonra EVRİM'i yeniden aç.", gone.join(", ")) }
+    })?;
+    Ok((lib, Some(file)))
 }
 
 fn open() -> Result<Api, String> {
-    let path = unpack()?;
+    // Taşınan iki kitaplık da AVX komutlarıyla derlenmiştir; olmayan işlemcide program açıklamasız çökerdi.
+    if !std::arch::is_x86_feature_detected!("avx") { return Err("Bu bilgisayarın işlemcisi AVX komutlarını desteklemiyor. EVRİM'in fizik motoru (MuJoCo) 2011'den sonra çıkmış, AVX destekli bir işlemci ister.".into()); }
+    let (lib, file) = load().map_err(|e| format!("Fizik motoru (MuJoCo) açılamadı.\n{e}"))?;
     unsafe {
-        let lib = libloading::Library::new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         macro_rules! f { ($n:literal) => { *lib.get(concat!($n, "\0").as_bytes()).map_err(|e| e.to_string())? } }
         let version: unsafe extern "C" fn() -> c_int = f!("mj_version");
         if version() != o::VERSION { return Err(format!("beklenmeyen sürüm {}", version())); }
@@ -88,7 +131,7 @@ fn open() -> Result<Api, String> {
             load_xml: f!("mj_loadXML"), delete_model: f!("mj_deleteModel"),
             make_data: f!("mj_makeData"), delete_data: f!("mj_deleteData"), reset_data: f!("mj_resetData"),
             step: f!("mj_step"), forward: f!("mj_forward"), id2name: f!("mj_id2name"), object_velocity: f!("mj_objectVelocity"),
-            _lib: lib,
+            _lib: lib, _file: file,
         })
     }
 }
@@ -105,11 +148,13 @@ unsafe fn arr<'a, T>(p: P, off: usize, n: usize) -> &'a [T] {
     unsafe { let q: *const T = at(p, off); if n == 0 || q.is_null() { &[] } else { std::slice::from_raw_parts(q, n) } }
 }
 
-/// Derlenmiş model. Yüklendikten sonra değişmez, iş parçacıkları ortak kullanır.
-pub struct Model {
-    p: P,
+/// Modelin boyları. Dizi uzunlukları bunlardan hesaplanır; `Model` üzerinden yalnız okunur.
+pub struct Dims {
     pub nq: usize, pub nv: usize, pub nu: usize, pub nbody: usize, pub njnt: usize, pub ngeom: usize, pub nsite: usize, pub nkey: usize, pub nsensor: usize, pub nsensordata: usize,
 }
+/// Derlenmiş model. Yüklendikten sonra değişmez, iş parçacıkları ortak kullanır.
+pub struct Model { p: P, n: Dims }
+impl std::ops::Deref for Model { type Target = Dims; fn deref(&self) -> &Dims { &self.n } }
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 impl Drop for Model { fn drop(&mut self) { unsafe { (api().delete_model)(self.p) } } }
@@ -137,7 +182,7 @@ impl Model {
             (a.vfs_delete)(v);
             if p.is_null() { return Err(CStr::from_ptr(err.as_ptr()).to_string_lossy().into_owned()); }
             let n = |off| at::<i64>(p, off) as usize;
-            Ok(Model { p, nq: n(o::M_nq), nv: n(o::M_nv), nu: n(o::M_nu), nbody: n(o::M_nbody), njnt: n(o::M_njnt), ngeom: n(o::M_ngeom), nsite: n(o::M_nsite), nkey: n(o::M_nkey), nsensor: n(o::M_nsensor), nsensordata: n(o::M_nsensordata) })
+            Ok(Model { p, n: Dims { nq: n(o::M_nq), nv: n(o::M_nv), nu: n(o::M_nu), nbody: n(o::M_nbody), njnt: n(o::M_njnt), ngeom: n(o::M_ngeom), nsite: n(o::M_nsite), nkey: n(o::M_nkey), nsensor: n(o::M_nsensor), nsensordata: n(o::M_nsensordata) } })
         }
     }
     model_arrays! {
@@ -179,13 +224,13 @@ impl Model {
 pub struct Contact { pub geom: [i32; 2], pub dist: f64, pub pos: [f64; 3], pub active: bool }
 
 /// Bir yaratığın fizik durumu. Tek iş parçacığı kullanır.
-pub struct Data { p: P, pub m: Arc<Model> }
+pub struct Data { p: P, /** belleğin ayrıldığı model; değişmez */ m: Arc<Model> }
 unsafe impl Send for Data {}
 impl Drop for Data { fn drop(&mut self) { unsafe { (api().delete_data)(self.p) } } }
 
 macro_rules! data_arrays { ($($name:ident $mut:ident: $off:ident, $n:ident * $k:expr;)*) => { $(
     pub fn $name(&self) -> &[f64] { unsafe { arr(self.p, o::$off, self.m.$n * $k) } }
-    pub fn $mut(&mut self) -> &mut [f64] { unsafe { std::slice::from_raw_parts_mut(at::<*mut f64>(self.p, o::$off), self.m.$n * $k) } })* } }
+    pub fn $mut(&mut self) -> &mut [f64] { unsafe { let (q, n) = (at::<*mut f64>(self.p, o::$off), self.m.$n * $k); if n == 0 || q.is_null() { &mut [] } else { std::slice::from_raw_parts_mut(q, n) } } })* } }
 
 impl Data {
     pub fn new(m: &Arc<Model>) -> Data {
@@ -204,6 +249,7 @@ impl Data {
     }
     pub fn ncon(&self) -> usize { unsafe { at::<i32>(self.p, o::D_ncon) as usize } }
     pub fn contact(&self, i: usize) -> Contact {
+        assert!(i < self.ncon(), "temas {i} yok, {} temas var", self.ncon());
         unsafe {
             let c = at::<*mut u8>(self.p, o::D_contact).add(i * o::CONTACT_SIZE) as P;
             Contact { geom: at(c, o::C_geom), dist: at(c, o::C_dist), pos: at(c, o::C_pos), active: at::<i32>(c, o::C_efc_address) >= 0 }
@@ -211,6 +257,7 @@ impl Data {
     }
     /// Cismin dünya eksenlerinde hızı: (açısal, doğrusal), cisim çerçevesinin merkezinde.
     pub fn body_velocity(&self, body: usize) -> ([f64; 3], [f64; 3]) {
+        assert!(body < self.m.nbody, "cisim {body} yok");
         let mut r = [0.0; 6];
         unsafe { (api().object_velocity)(self.m.p, self.p, 2, body as c_int, r.as_mut_ptr(), 0) }   // 2: mjOBJ_XBODY
         ([r[0], r[1], r[2]], [r[3], r[4], r[5]])

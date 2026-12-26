@@ -1,19 +1,25 @@
 //! Kayıt: tek dosya, sonunda SHA-256 özeti. Başında kuralların kimliği durur; kimliği tutmayan ya da
-//! bozuk kayıt silinmez, üstüne yazılmaz, `-eski-N` adıyla kenara alınır.
+//! bozuk kayıt silinmez, üstüne yazılmaz, `-eski-N` adıyla kenara alınır. Aynı kaydı tek süreç yazar (`Slot`).
 use crate::body::Body;
-use crate::evolve::{Best, Family, Population, Tuning};
+use crate::evolve::{Best, EXAM, Family, Population, Tuning, exam};
 use crate::rng::Rng;
 use crate::world::{Cond, Task, World};
 use evrim_kontrat::{Champion, GenStats, Progress};
 use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
 const MAGIC: &[u8; 8] = b"EVRIM3D1";
 fn sha(parts: &[&[u8]]) -> [u8; 32] { let mut h = Sha256::new(); for p in parts { h.update((p.len() as u64).to_le_bytes()); h.update(p); } h.finalize().into() }
 
 /// Kuralların kimliği: gövde dosyası, görev kuralları ve iki sabit beynin kısa koşusu. Koşu; beyin, algı,
 /// kas, destek ve fizik kodundaki her değişikliği elle tutulan bir sürüm numarası olmadan yakalar.
+///
+/// Seçilim ve mutasyon ayarları (eleme nesilleri, adım boyu, sıra ağırlıkları, şampiyon seçimi) bilerek dışarıda
+/// kalır: bir genomun nasıl yürüdüğünü değiştirmezler, eski kayıt yeni ayarlarla evrilmeyi sürdürebilir. Tek
+/// istisna şampiyonun rekorudur; o, sınavın koşullarına bağlıdır (`exam_tag`).
 pub fn fingerprint(body: &Arc<Body>, task: &dyn Task) -> [u8; 32] {
     let (l, mut r) = (&body.layout, Rng::new(9));
     let mut probe = vec![];
@@ -31,12 +37,97 @@ pub fn fingerprint(body: &Arc<Body>, task: &dyn Task) -> [u8; 32] {
 }
 
 pub fn path(dir: &Path, body: &str, skill: &str) -> PathBuf { dir.join(format!("{body}-{skill}.evrim")) }
-/// Kaydı silmeden boş bir ada taşır.
-pub fn set_aside(p: &Path) -> std::io::Result<PathBuf> {
-    let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-    let to = (1..).map(|k| p.with_file_name(format!("{stem}-eski-{k}.evrim"))).find(|q| !q.exists()).unwrap();
-    std::fs::rename(p, &to)?;
-    Ok(to)
+
+/// Sınavın kimliği: sabit bir beynin sınav sonucu. Kayıtla birlikte yazılır; açılışta tutmuyorsa şampiyonun
+/// rekoru başka bir ölçekle alınmıştır ve yeniden ölçülür. 0: bilinmiyor.
+pub fn exam_tag(body: &Arc<Body>, task: &dyn Task) -> u64 {
+    let g = body.layout.random(&mut Rng::new(5));
+    let probe: Vec<u8> = exam(body, task, &[&g], EXAM, 1.0).iter().flat_map(|m| ((m.0 * 1e4).round() as i64).to_le_bytes()).collect();
+    u64::from_le_bytes(sha(&[&probe, &(EXAM as u64).to_le_bytes()])[..8].try_into().unwrap()).max(1)
+}
+/// Şampiyonun değerini bugünkü sınavla yeniden ölçer.
+pub fn remeasure(pop: &mut Population, body: &Arc<Body>, task: &dyn Task) {
+    let Some(b) = &mut pop.best else { return };
+    b.info.value = exam(body, task, &[&b.genome], EXAM, b.support as f64)[0].0 as f32;
+    pop.progress.champion = Some(b.info.clone());
+}
+
+/// Bir kaydın sahipliği. Yaşadığı sürece aynı kaydı başka pencere açamaz; süreç nasıl biterse bitsin kilidi
+/// işletim sistemi bırakır. Yazma ve kenara alma yalnız sahibinden geçer, birbirinin arasına giremez.
+pub struct Slot { path: PathBuf, _lock: File }
+impl Slot {
+    /// `ErrorKind::WouldBlock`: kayıt başka bir pencerede açık.
+    pub fn open(p: &Path) -> io::Result<Slot> {
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(p.with_extension("kilit"))?;
+        match lock.try_lock() {
+            Ok(()) => sweep(p),
+            Err(TryLockError::WouldBlock) => return Err(io::Error::new(ErrorKind::WouldBlock, "bu koşu başka bir EVRİM penceresinde açık")),
+            // kilit tanımayan dosya sistemi (kimi ağ diskleri; 37: ENOLCK): tek pencere varsayılır
+            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported || cfg!(target_os = "linux") && e.raw_os_error() == Some(37) => {}
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+        Ok(Slot { path: p.into(), _lock: lock })
+    }
+    /// Kaydı silmeden boş bir ada taşır. Ad önce boş bir dosyayla ayrılır; hiçbir kaydın üstüne yazılmaz.
+    pub fn set_aside(&self) -> io::Result<PathBuf> {
+        let stem = self.path.file_stem().unwrap().to_string_lossy().into_owned();
+        let mut k = 0;
+        let to = loop {
+            k += 1;
+            let q = self.path.with_file_name(format!("{stem}-eski-{k}.evrim"));
+            match OpenOptions::new().write(true).create_new(true).open(&q) { Ok(_) => break q, Err(e) if e.kind() == ErrorKind::AlreadyExists => {} Err(e) => return Err(e) }
+        };
+        if let Err(e) = replace(&self.path, &to) { let _ = std::fs::remove_file(&to); return Err(e); }
+        Ok(to)
+    }
+    /// Dönünce kayıt diskte kalıcıdır; hata olursa eski kayıt olduğu gibi durur.
+    pub fn write(&self, id: &[u8; 32], exam: u64, pop: &Population) -> io::Result<()> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let data = encode(id, exam, pop);
+        let (tmp, mut f) = loop {
+            let q = self.path.with_extension(format!("{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            match OpenOptions::new().write(true).create_new(true).open(&q) { Ok(f) => break (q, f), Err(e) if e.kind() == ErrorKind::AlreadyExists => {} Err(e) => return Err(e) }
+        };
+        let done = f.write_all(&data).and_then(|_| f.sync_all());
+        drop(f);
+        let done = done.and_then(|_| replace(&tmp, &self.path));
+        if done.is_err() { let _ = std::fs::remove_file(&tmp); }
+        done
+    }
+}
+/// Çöken bir sürecin yarım bıraktığı ara dosyalar.
+fn sweep(p: &Path) {
+    let stem = format!("{}.", p.file_stem().unwrap().to_string_lossy());
+    for e in std::fs::read_dir(p.parent().unwrap()).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().strip_prefix(&stem).and_then(|n| n.strip_suffix(".tmp")).is_some_and(|n| n.contains('-')) { let _ = std::fs::remove_file(e.path()); }
+    }
+}
+/// Adı değiştirir (hedef varsa yerine geçer) ve değişikliği diske işletir.
+#[cfg(not(windows))]
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)?;
+    // klasörü eşitleyemeyen dosya sisteminde ad değişikliği yine geçerlidir, yalnız kalıcılığı sistemin düzenine kalır
+    let _ = File::open(to.parent().unwrap()).and_then(|d| d.sync_all());
+    Ok(())
+}
+#[cfg(windows)]
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" { fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32; }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (a, b) = (wide(from), wide(to));
+    let mut left = 10;
+    loop {
+        // 1 | 8: MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 9) } != 0 { return Ok(()); }
+        // virüs tarayıcısı yeni dosyayı kısa süre açık tutabilir (5: erişim yok, 32: paylaşım ihlali)
+        let e = io::Error::last_os_error();
+        left -= 1;
+        if left == 0 || !matches!(e.raw_os_error(), Some(5 | 32)) { return Err(e); }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 struct W(Vec<u8>);
@@ -54,7 +145,9 @@ impl<'a> R<'a> {
     fn fs(&mut self) -> Option<Vec<f32>> { let n = self.n()?; (0..n).map(|_| self.f()).collect() }
 }
 
-pub fn write(p: &Path, id: &[u8; 32], pop: &Population) -> std::io::Result<()> {
+/// Tek seferlik yazma; sürekli yazan, `Slot`u elinde tutar.
+pub fn write(p: &Path, id: &[u8; 32], pop: &Population) -> io::Result<()> { Slot::open(p)?.write(id, 0, pop) }
+fn encode(id: &[u8; 32], exam: u64, pop: &Population) -> Vec<u8> {
     let mut w = W(vec![]);
     w.0.extend(MAGIC); w.0.extend(id);
     w.u(pop.seed); w.u(pop.generation as u64); w.u(pop.support.to_bits());
@@ -71,16 +164,16 @@ pub fn write(p: &Path, id: &[u8; 32], pop: &Population) -> std::io::Result<()> {
     for s in &pop.progress.stats { w.u(s.generation as u64); w.u(s.alive as u64); w.u(s.families as u64); for x in [s.best, s.mean, s.rate_hz] { w.f(x) } }
     w.u(pop.progress.notes.len() as u64);
     for (g, t) in &pop.progress.notes { w.u(*g as u64); w.u(t.len() as u64); w.0.extend(t.as_bytes()) }
+    w.u(exam);
     let digest = sha(&[&w.0]);
     w.0.extend(digest);
-    std::fs::create_dir_all(p.parent().unwrap())?;
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, &w.0)?;
-    std::fs::rename(tmp, p)
+    w.0
 }
 
 /// None: bozuk ya da başka kurallarla evrilmiş.
-pub fn read(p: &Path, id: &[u8; 32], body: &Body) -> Option<Population> {
+pub fn read(p: &Path, id: &[u8; 32], body: &Body) -> Option<Population> { open(p, id, body).map(|x| x.0) }
+/// Kayıt ve rekorun alındığı sınavın kimliği (`exam_tag`).
+pub fn open(p: &Path, id: &[u8; 32], body: &Body) -> Option<(Population, u64)> {
     let bytes = std::fs::read(p).ok()?;
     let (data, digest) = bytes.split_at(bytes.len().checked_sub(32)?);
     if sha(&[data]) != digest { return None; }
@@ -99,6 +192,7 @@ pub fn read(p: &Path, id: &[u8; 32], body: &Body) -> Option<Population> {
     } else { None };
     let stats = (0..r.n()?).map(|_| Some(GenStats { generation: r.u()? as u32, alive: r.u()? as u32, families: r.u()? as u32, best: r.f()?, mean: r.f()?, rate_hz: r.f()? })).collect::<Option<_>>()?;
     let notes = (0..r.n()?).map(|_| { let g = r.u()? as u32; let n = r.n()?; Some((g, String::from_utf8(r.take(n)?.into()).ok()?)) }).collect::<Option<_>>()?;
-    Some(Population { seed, generation, support, tuning: Tuning { sigma: t[0], lr: t[1], momentum: t[2], families: t[3] as usize }, families,
-        progress: Progress { stats, champion: best.as_ref().map(|b| b.info.clone()), notes }, best })
+    let exam = r.u().unwrap_or(0);                               // ilk kayıtlarda yoktu
+    Some((Population { seed, generation, support, tuning: Tuning { sigma: t[0], lr: t[1], momentum: t[2], families: t[3] as usize }, families,
+        progress: Progress { stats, champion: best.as_ref().map(|b| b.info.clone()), notes }, best }, exam))
 }

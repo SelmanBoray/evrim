@@ -20,6 +20,8 @@ pub struct Sim {
     queue: VecDeque<(f64, u64, Vec<u8>)>, whose: (u64, usize, u32, Mode),
     /// Bu karede sırası gelen tikler. Her tik bir kez verilir.
     pub due: Vec<(u64, Vec<u8>)>,
+    /// Kayıt sorunu gibi, geçene kadar ekranda duran ileti.
+    pub trouble: Option<Arc<str>>,
     pub progress: Arc<Progress>, pub ground: Arc<Ground>, pub ground_rev: u32,
     /// Yaratık başına ekranda verilen kulvar kayması (sim y): motorda herkes y = 0 çevresinde koşar.
     pub lanes: Vec<f32>,
@@ -44,7 +46,7 @@ impl Sim {
         let bodies = engine.bodies();
         Self {
             engine: Mutex::new(Some(engine)), bodies, cur: None, buf: VecDeque::new(), play: 0.0, slack: 0.0, queue: VecDeque::new(), whose: (0, 0, 0, Mode::Idle), due: vec![],
-            progress: Arc::default(), ground: Arc::default(), ground_rev: 0, lanes: vec![], poses: vec![], fresh: false, show: (0, 0), stalls: 0, gap: 0.0, arrived: Instant::now(),
+            trouble: None, progress: Arc::default(), ground: Arc::default(), ground_rev: 0, lanes: vec![], poses: vec![], fresh: false, show: (0, 0), stalls: 0, gap: 0.0, arrived: Instant::now(),
         }
     }
     pub fn send(&self, c: Command) { if let Some(e) = self.engine.lock().unwrap().as_mut() { e.send(c); } }
@@ -53,7 +55,13 @@ impl Sim {
     pub fn body(&self) -> Option<&BodyInfo> { self.cur.as_ref().map(|c| &self.bodies[c.body]) }
     /// Yaratığın kök konumu, Bevy ekseninde.
     pub fn root(&self, i: usize) -> Option<Vec3> { let n = self.body()?.parts.len(); self.poses.get(i * n).map(|p| sim_to_bevy(p.0)) }
-    /// Motoru kapatır: koşu kaydedilir, iş parçacıkları biter.
+    /// Beyni gösterilen yaratık. Seçim değişince motorun yeni beyni göndermesi bir iki kare sürer; halka ve levha
+    /// spike'larla aynı anda geçer ki bir beynin tikleri başka bir yaratığın adıyla görünmesin.
+    pub fn shown(&self, ui: &crate::state::Ui) -> Option<usize> { let c = self.cur.as_ref()?; ui.focus.map(|i| c.focus.as_ref().map_or(i, |f| f.creature)) }
+    /// Kapanışı başlatır, beklemez; sonucu `closed` söyler (None: sürüyor, false: kaydedilemedi).
+    pub fn quit(&self) { if let Some(e) = self.engine.lock().unwrap().as_mut() { e.quit(); } }
+    pub fn closed(&self) -> Option<bool> { self.engine.lock().unwrap().as_ref().map_or(Some(true), |e| e.closed()) }
+    /// Motoru bırakır; koşu kaydedilmediyse kaydedilir, iş parçacıkları biter.
     pub fn close(&self) { drop(self.engine.lock().unwrap().take()); }
 
     fn receive(&mut self, n: Arc<Snapshot>, delay: f64) {
@@ -78,7 +86,8 @@ pub fn poll(mut sim: ResMut<Sim>, ui: Res<crate::state::Ui>, time: Res<Time>) {
     let s = &mut *sim;
     (s.fresh, s.gap) = (false, s.arrived.elapsed().as_secs_f32());
     s.due.clear();
-    let (snap, prog, ground) = { let mut e = s.engine.lock().unwrap(); let Some(e) = e.as_mut() else { return }; (e.poll(), e.progress(), e.ground()) };
+    let (snap, prog, ground, trouble) = { let mut e = s.engine.lock().unwrap(); let Some(e) = e.as_mut() else { return }; (e.poll(), e.progress(), e.ground(), e.trouble()) };
+    if s.trouble != trouble { s.trouble = trouble; }
     if !Arc::ptr_eq(&prog, &s.progress) { s.progress = prog; }
     let speed = ui.speed as f64;
     let delay = STEP.max(speed * STEP) + (0.006 + s.slack) * speed;
@@ -113,7 +122,7 @@ pub fn poll(mut sim: ResMut<Sim>, ui: Res<crate::state::Ui>, time: Res<Time>) {
     }
 }
 fn vq(p: &Pose) -> (Vec3, Quat) { (Vec3::from(p.pos), Quat::from_xyzw(p.quat[1], p.quat[2], p.quat[3], p.quat[0])) }
-/// Program kapanırken: turbo sürerken de koşu kaybolmaz.
+/// Program kapanırken son güvence; olağan yol `hud::leave`, orada pencere kayıt bitene kadar çizilir.
 pub fn close(sim: Res<Sim>, exit: MessageReader<AppExit>) { if !exit.is_empty() { sim.close(); } }
 
 /// Aile renk tonu (0..1) -> emaye doygunluğunda doğrusal renk.

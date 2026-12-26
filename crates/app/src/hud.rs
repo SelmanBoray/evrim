@@ -1,7 +1,7 @@
 //! Arayüz: emaye tabela. Petrol mavisi levha, kırık beyaz çizgi ve yazı, sarı ile kiremit vurgu.
 //! Görünüm değişince ağaç baştan kurulur; akan sayılar yalnız değişen metni günceller.
 use crate::{brain::*, camera::Rig, herd::Skins, sim::*, state::*};
-use bevy::{picking::{events::PointerClick, hover::Hovered, pointer::PointerButton}, prelude::*, render::storage::ShaderBuffer, text::{FontSize, FontSource, LineBreak, TextLayout}, ui::UiScale, ui_widgets::Button, window::{MonitorSelection, PrimaryWindow, WindowMode}};
+use bevy::{picking::{events::PointerClick, hover::Hovered, pointer::PointerButton}, prelude::*, render::storage::ShaderBuffer, text::{FontSize, FontSource, LineBreak, TextLayout}, ui::UiScale, ui_widgets::Button, window::{MonitorSelection, PrimaryWindow, WindowCloseRequested, WindowMode}};
 use evrim_kontrat::{Command, *};
 
 pub const PLATE: Color = Color::srgba(0.022, 0.165, 0.215, 0.965);
@@ -28,7 +28,7 @@ enum Field { Gen, Clock, Alive, Mode, Record, RecordBy, Name(usize), Val(usize),
 #[derive(Component)] struct MuscleNode;
 #[derive(Resource, Default)] struct Muscle(Handle<ShaderBuffer>);
 #[derive(Resource, Default, PartialEq, Clone)]
-struct View { menu: bool, help: bool, panels: bool, brain: bool, turbo: bool, champ: bool, ask: bool, body: usize, skill: usize, rev: u32, runs: u64, quality: Option<Quality>, ready: bool }
+struct View { menu: bool, help: bool, panels: bool, brain: bool, turbo: bool, champ: bool, ask: bool, body: usize, skill: usize, rev: u32, runs: u64, quality: Option<Quality>, ready: bool, closing: bool, refused: bool, trouble: Option<std::sync::Arc<str>> }
 
 pub struct HudPlugin;
 impl Plugin for HudPlugin {
@@ -48,6 +48,7 @@ fn load(mut c: Commands, mut fonts: ResMut<Assets<Font>>, mut buffers: ResMut<As
 // ---- Eylemler ----
 pub fn keys(k: Res<ButtonInput<KeyCode>>, ui: Res<Ui>, mut a: MessageWriter<Act>, sim: Res<Sim>) {
     use KeyCode::*;
+    if ui.closing { return; }
     let digit = [Digit1, Digit2, Digit3, Digit4, Digit5].iter().position(|d| k.just_pressed(*d));
     if k.just_pressed(KeyH) || k.just_pressed(F1) { a.write(Act::Help); }
     if k.just_pressed(F11) { a.write(Act::Fullscreen); }
@@ -66,7 +67,7 @@ pub fn keys(k: Res<ButtonInput<KeyCode>>, ui: Res<Ui>, mut a: MessageWriter<Act>
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn act(mut acts: MessageReader<Act>, sim: Res<Sim>, mut ui: ResMut<Ui>, mut quality: ResMut<Quality>, rig: Res<Rig>, mut win: Query<&mut Window, With<PrimaryWindow>>, mut exit: MessageWriter<AppExit>) {
+pub fn act(mut acts: MessageReader<Act>, sim: Res<Sim>, mut ui: ResMut<Ui>, mut quality: ResMut<Quality>, rig: Res<Rig>, mut win: Query<&mut Window, With<PrimaryWindow>>) {
     for a in acts.read() {
         match a.clone() {
             Act::Body(b) => { ui.body = b; ui.skill = 0; ui.ask_fresh = false; }
@@ -76,7 +77,7 @@ pub fn act(mut acts: MessageReader<Act>, sim: Res<Sim>, mut ui: ResMut<Ui>, mut 
                 // Motorun hızı, zemini ve turbosu önceki koşudan kalmasın.
                 for c in [Command::Turbo(false), Command::Rough(false), Command::Speed(1.0)] { sim.send(c); }
                 sim.send(Command::Start { body: ui.body, skill: ui.skill, fresh });
-                *ui = Ui { menu: false, body: ui.body, skill: ui.skill, panels: ui.panels, brain: ui.brain, ..default() };
+                *ui = Ui { menu: false, body: ui.body, skill: ui.skill, panels: ui.panels, brain: ui.brain, from: sim.cur.as_ref().map_or(0, |c| c.run), ..default() };
             }
             Act::Menu => { sim.send(Command::Stop); ui.menu = true; ui.help = false; ui.picked = None; ui.focus = None; }
             Act::Help => ui.help ^= true,
@@ -91,7 +92,8 @@ pub fn act(mut acts: MessageReader<Act>, sim: Res<Sim>, mut ui: ResMut<Ui>, mut 
             }
             Act::Rough if sim.mode() != Mode::Champion => ui.say("Engebeli zemin şampiyon tekrarında denenir: önce R", 4.0),
             Act::Rough => { ui.rough ^= true; sim.send(Command::Rough(ui.rough)); }
-            Act::Speed(s) => { ui.speed = s; sim.send(Command::Speed(s)); }
+            // çizim saati ile motor hep aynı, sonlu ve artı hızı alır
+            Act::Speed(s) => if let Some(s) = speed(s) { ui.speed = s; sim.send(Command::Speed(s)); },
             Act::Leader => ui.picked = None,
             Act::Pick(i) => ui.picked = Some(i),
             Act::Poke => if sim.mode() == Mode::Champion {
@@ -102,11 +104,24 @@ pub fn act(mut acts: MessageReader<Act>, sim: Res<Sim>, mut ui: ResMut<Ui>, mut 
             } else { ui.say("Dürtmek için önce şampiyonu izle: R", 4.0); },
             Act::Quality => *quality = quality.next(),
             Act::Fullscreen => for mut w in &mut win { w.mode = if w.mode == WindowMode::Windowed { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed }; },
-            Act::Quit => { exit.write(AppExit::Success); }
+            Act::Quit => if !ui.closing { ui.closing = true; sim.quit(); },
         }
     }
 }
 
+fn speed(s: f32) -> Option<f32> { (s.is_finite() && s > 0.0).then(|| s.clamp(0.05, 32.0)) }
+/// Kapanış ve hiç başlamayan koşu. Pencere, koşu diske yazılana kadar çizilmeyi sürdürür. Yazılamazsa kapanmaz,
+/// nedeni ekranda durur; ikinci istek bir kez daha dener ve sonuç ne olursa olsun kapatır.
+pub fn leave(mut asked: MessageReader<WindowCloseRequested>, sim: Res<Sim>, mut ui: ResMut<Ui>, mut exit: MessageWriter<AppExit>) {
+    if asked.read().count() > 0 && !ui.closing { ui.closing = true; sim.quit(); }
+    if ui.closing { match sim.closed() {
+        None => {}
+        Some(false) if !ui.refused => { ui.closing = false; ui.refused = true; }
+        Some(_) => { exit.write(AppExit::Success); }
+    } }
+    if ui.refused && !ui.closing && sim.trouble.is_none() { ui.refused = false; }
+    if !ui.menu && sim.trouble.is_some() && sim.cur.as_ref().is_some_and(|c| c.mode == Mode::Idle && c.run > ui.from) { (ui.menu, ui.help, ui.picked, ui.focus) = (true, false, None, None); }
+}
 /// Duraklatılmışken kip değişirse sürer.
 fn go(sim: &Sim, ui: &mut Ui) { if ui.paused { ui.paused = false; sim.send(Command::Pause(false)); } }
 /// Nesil sonu ve dönüm noktaları kısa bir iletiyle duyurulur; kenara alınan kayıt da buradan söylenir.
@@ -169,7 +184,7 @@ fn scale(mut s: ResMut<UiScale>, cam: Query<&Camera>) {
 fn build(mut commands: Commands, ui: Res<Ui>, sim: Res<Sim>, br: Res<Brain>, fo: Res<Fonts>, mut view: ResMut<View>, roots: Query<Entity, With<Root>>, q: Res<Quality>, skins: Res<Skins>, muscle: Res<Muscle>,
     mut sm: ResMut<Assets<StripMat>>, mut cm: ResMut<Assets<ChipMat>>, mut gm: ResMut<Assets<ChartMat>>) {
     let mode = sim.mode();
-    let v = View { menu: ui.menu, help: ui.help, panels: ui.panels, brain: ui.brain, turbo: mode == Mode::Turbo, champ: mode == Mode::Champion, ask: ui.ask_fresh, body: ui.body, skill: ui.skill, rev: br.layout_rev, runs: sim.cur.as_ref().map_or(0, |c| c.run), quality: Some(*q), ready: skins.ready(ui.body) };
+    let v = View { menu: ui.menu, help: ui.help, panels: ui.panels, brain: ui.brain, turbo: mode == Mode::Turbo, champ: mode == Mode::Champion, ask: ui.ask_fresh, body: ui.body, skill: ui.skill, rev: br.layout_rev, runs: sim.cur.as_ref().map_or(0, |c| c.run), quality: Some(*q), ready: skins.ready(ui.body), closing: ui.closing, refused: ui.refused, trouble: sim.trouble.clone() };
     if *view == v { return; }
     *view = v.clone();
     for e in &roots { commands.entity(e).despawn(); }
@@ -192,6 +207,8 @@ fn build(mut commands: Commands, ui: Res<Ui>, sim: Res<Sim>, br: Res<Brain>, fo:
         }
         if !ui.menu { toast(p, fo); }
         if ui.help { help(p, fo, ui.menu); }
+        if let Some(t) = &v.trouble { trouble(p, fo, t, &v); }
+        if v.closing { p.spawn((Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, width: percent(100), height: percent(100), ..abs(px(0), px(0), auto(), auto()) }, BackgroundColor(Color::srgba(0.02, 0.06, 0.08, 0.55)), GlobalZIndex(20), Hovered::default())).with_children(|p| plate(p, Node::default(), 30.0, |p| text(p, &fo.cond, 34.0, CREAM, "Koşu kaydediliyor…"))); }
         if cfg!(feature = "demo") { p.spawn((Node { padding: UiRect::axes(px(12), px(5)), border_radius: BorderRadius::all(px(6)), ..abs(px(24), auto(), auto(), px(14)) }, BackgroundColor(BRICK))).with_children(|p| text(p, &fo.semi, 17.0, CREAM, "SAHTE MOTOR: hareket ve spike'lar uydurma")); }
     });
 }
@@ -224,7 +241,7 @@ fn menu(p: &mut Kids, fo: &Fonts, sim: &Sim, ui: &Ui, ready: bool, q: Quality) {
                     text(p, &fo.cond, 26.0, if on { BRICK } else { YELLOW }, format!("{}", i + 1));
                     text(p, &fo.cond, 34.0, if on { ink } else { CREAM }, b.title.clone());
                 });
-                text(p, &fo.medium, 19.0, if on { ink } else { DIM }, saved.map_or("yeni".into(), |s| format!("{}. nesil", s.stats.len())));
+                text(p, &fo.medium, 19.0, if on { ink } else { DIM }, saved.map_or("yeni".into(), |s| format!("{}. nesil", s.stats.len().max(1))));
             });
         }
     });
@@ -299,6 +316,16 @@ fn mini(p: &mut Kids, fo: &Fonts, mat: Handle<StripMat>) {
 fn toast(p: &mut Kids, fo: &Fonts) {
     p.spawn(Node { width: percent(100), justify_content: JustifyContent::Center, ..abs(px(0), px(24), auto(), auto()) }).with_children(|p| {
         p.spawn((ToastNode, Node { padding: UiRect::axes(px(20), px(8)), border: UiRect::all(px(1.5)), border_radius: BorderRadius::all(px(7)), ..default() }, BackgroundColor(PLATE), BorderColor::all(LINE), Visibility::Hidden)).with_children(|p| live(p, &fo.medium, 21.0, CREAM, Field::Toast));
+    });
+}
+/// Kayıt sorunu: geçene kadar üstte durur, menüde de.
+fn trouble(p: &mut Kids, fo: &Fonts, t: &str, v: &View) {
+    // solda durum levhası ya da menü var
+    p.spawn((Node { justify_content: JustifyContent::Center, ..abs(px(if v.menu { 640 } else { 380 }), px(if v.menu { 46 } else { 74 }), px(24), auto()) }, GlobalZIndex(15))).with_children(|p| {
+        p.spawn((Node { padding: UiRect::axes(px(22), px(10)), border: UiRect::all(px(1.5)), border_radius: BorderRadius::all(px(7)), ..col(4.0) }, BackgroundColor(BRICK), BorderColor::all(CREAM))).with_children(|p| {
+            para(p, &fo.semi, 21.0, CREAM, t, 900.0);
+            if v.refused { para(p, &fo.medium, 19.0, CREAM, "Kaydedilmediği için kapatılmadı. Bir daha kapatırsan yeniden denenir ve oyun her durumda kapanır.", 900.0); }
+        });
     });
 }
 fn leaders(p: &mut Kids, fo: &Fonts) {
@@ -437,10 +464,11 @@ fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar
     let fo = c.focus.as_ref();
     let name = |i: usize| c.creatures.get(i).map_or(String::new(), |x| format!("{} #{}", family(x.family), x.id));
     for (f, mut t) in &mut q {
-        if !slow && matches!(f, Field::Name(_) | Field::Val(_) | Field::Spikes | Field::Synops | Field::Energy | Field::Rate | Field::Clock | Field::Tag | Field::Alive | Field::Support | Field::Record | Field::RecordBy | Field::Top | Field::Turbo | Field::TurboSub) { continue; }
+        // yeni kurulan boş alan sırasını beklemez
+        if !slow && !t.0.is_empty() && matches!(f, Field::Name(_) | Field::Val(_) | Field::Spikes | Field::Synops | Field::Energy | Field::Rate | Field::Clock | Field::Tag | Field::Alive | Field::Support | Field::Record | Field::RecordBy | Field::Top | Field::Turbo | Field::TurboSub) { continue; }
         let s = match *f {
             Field::Toast => ui.toast.as_ref().map_or(String::new(), |t| t.0.clone()),
-            Field::Gen => format!("{}.", if c.mode == Mode::Champion { pr.champion.as_ref().map_or(0, |x| x.generation) } else { c.generation }),
+            Field::Gen => format!("{}.", c.generation),
             Field::Support => if c.support > 0.001 { format!("askı desteği %{}", num(c.support * 100.0, 0)) } else { "desteksiz, kendi dengesiyle".into() },
             Field::Mode => upper(&format!("{} · {}", sim.bodies[c.body].title, if c.mode == Mode::Champion { "şampiyon tekrarı".into() } else { sim.bodies[c.body].skills.get(c.skill).map_or(String::new(), |s| s.title.clone()) })),
             Field::SpeedT => if c.paused { "DURDU".into() } else if ui.speed != 1.0 { format!("×{}", num(ui.speed, if ui.speed < 0.3 { 2 } else if ui.speed < 1.0 { 1 } else { 0 })) } else { String::new() },
@@ -457,7 +485,7 @@ fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar
             Field::Note(i) => pr.notes.iter().rev().nth(i).map_or(if i == 0 { "Henüz dönüm noktası yok.".into() } else { String::new() }, |n| format!("{}. nesil: {}", n.0, n.1)),
             Field::Turbo => pr.stats.last().map_or("İlk nesil koşuyor…".into(), |s| format!("son nesil: en iyi {} {u} · ortalama {} {u} · ayakta kalan {} · {} aile", num(s.best, 1), num(s.mean, 1), s.alive, s.families)),
             Field::TurboSub => format!("saniyede {} nesil", num(c.gens_per_s, if c.gens_per_s < 10.0 { 1 } else { 0 })),
-            Field::Tag => ui.focus.map_or(String::new(), |i| format!("{} · {} {u}", if c.mode == Mode::Champion { format!("Şampiyon #{}", c.creatures.get(i).map_or(0, |x| x.id)) } else { name(i) }, num(c.creatures.get(i).map_or(0.0, |x| x.value), 1))),
+            Field::Tag => sim.shown(&ui).map_or(String::new(), |i| format!("{} · {} {u}", if c.mode == Mode::Champion { format!("Şampiyon #{}", c.creatures.get(i).map_or(0, |x| x.id)) } else { name(i) }, num(c.creatures.get(i).map_or(0.0, |x| x.value), 1))),
         };
         if t.0 != s { t.0 = s; }
     }
@@ -466,19 +494,19 @@ fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar
     if slow { for (d, mut b) in &mut dots { if let Some(&k) = top.get(d.0) { let col: Color = family_color(c.creatures[k].hue).into(); if b.0 != col { b.0 = col; } } } }
 }
 /// İsim levhası yaratığın başının üstünde.
-fn tag(sim: Res<Sim>, ui: Res<Ui>, cam: Query<(&Camera, &Transform)>, mut q: Query<(&mut UiTransform, &mut Visibility, &ComputedNode), With<TagNode>>, s: Res<UiScale>) {
+fn tag(sim: Res<Sim>, ui: Res<Ui>, skins: Res<Skins>, cam: Query<(&Camera, &Transform)>, mut q: Query<(&mut UiTransform, &mut Visibility, &ComputedNode), With<TagNode>>, s: Res<UiScale>) {
     for (mut n, mut v, cn) in &mut q {
         let at = (|| {
             let c = sim.cur.as_ref()?;
             let b = sim.body()?;
-            let (i, np) = (ui.focus?, b.parts.len());
+            let (i, np) = (sim.shown(&ui)?, b.parts.len());
             let ps = sim.poses.get(i * np..(i + 1) * np)?;
-            // Sap başa iner; başı adıyla bulunmayan bedende en yüksek parçaya.
-            let head = b.parts.iter().position(|p| p.name == "bas").or_else(|| (0..np).max_by(|&x, &y| ps[x].0.z.total_cmp(&ps[y].0.z)))?;
-            let at = sim_to_bevy(ps[head].0);
+            // Sap başın tepesine iner. Başın merkezi kafayla birlikte döner: yaratık eğilince ya da düşünce levha başta kalır.
+            let (head, mid, r) = skins.head(c.body);
+            let at = sim_to_bevy(ps.get(head)?.0 + ps[head].1 * mid);
             if c.mode == Mode::Turbo { return None; }
             let (cam, tf) = cam.iter().next()?;
-            cam.world_to_viewport(&GlobalTransform::from(*tf), at + Vec3::Y * (0.10 + 0.16 * b.parts[0].rest.pos[2])).ok()
+            cam.world_to_viewport(&GlobalTransform::from(*tf), at + Vec3::Y * (r + 0.05)).ok()
         })();
         match at {
             Some(p) => { let w = cn.size().x * cn.inverse_scale_factor() ; 
@@ -510,4 +538,6 @@ mod tests {
     }
     #[test]
     fn sayi_ve_buyuk_harf() { assert_eq!(num(13.72, 1), "13,7"); assert_eq!(upper("insansı ışık"), "İNSANSI IŞIK"); assert_eq!(big(1_250_000), "1,2 mn"); }
+    #[test]
+    fn hiz_hep_gecerli() { for s in [0.0, -1.0, f32::NAN, f32::INFINITY] { assert_eq!(speed(s), None); } assert_eq!((speed(0.25), speed(1e9)), (Some(0.25), Some(32.0))); }
 }

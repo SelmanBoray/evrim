@@ -299,7 +299,7 @@ fn tip(b: &BodyInfo, i: usize) -> Option<Vec3> {
 /// İzlenen yaratığın ayağının altında ince bir halka: kalabalıkta gözden kaybolmasın.
 fn ring(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&mut Transform, &mut Visibility), With<Ring>>) {
     let on = sim.cur.as_ref().filter(|c| !ui.menu && c.mode == Mode::Watch && c.creatures.len() > 1);
-    let at = on.and_then(|c| Some((sim.root(ui.focus?)?, sim.bodies[c.body].parts[0].rest.pos[2])));
+    let at = on.and_then(|c| Some((sim.root(sim.shown(&ui)?)?, sim.bodies[c.body].parts[0].rest.pos[2])));
     for (mut t, mut v) in &mut q {
         match at {
             Some((r, h)) => { *t = Transform::from_translation(Vec3::new(r.x, 0.012, r.z)).with_scale(Vec3::splat(0.32 + 0.30 * h)); if *v != Visibility::Inherited { *v = Visibility::Inherited; } }

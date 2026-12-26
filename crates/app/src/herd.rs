@@ -18,7 +18,7 @@ pub type SkinMaterial = ExtendedMaterial<StandardMaterial, SkinExt>;
 /// İnsanda birden çok kişi vardır; ötekilerde tek deri.
 enum Slot { Empty, Work(Task<(Vec<Vec<skin::Raw>>, Option<Image>)>), Ready(Vec<[Handle<Mesh>; skin::LODS]>) }
 #[derive(Resource)]
-pub struct Skins { slots: Vec<Slot>, pub inv: Vec<Vec<(Vec3, Quat)>>, half: Vec<Vec3>, balls: Vec<Vec<[f32; 4]>> }
+pub struct Skins { slots: Vec<Slot>, pub inv: Vec<Vec<(Vec3, Quat)>>, half: Vec<Vec3>, heads: Vec<(usize, Vec3, f32)>, balls: Vec<Vec<[f32; 4]>> }
 #[derive(Resource)]
 pub struct HerdGpu { pub data: Handle<ShaderBuffer>, mat: Handle<SkinMaterial>, scratch: Vec<[f32; 4]> }
 #[derive(Component)]
@@ -34,6 +34,8 @@ impl Plugin for HerdPlugin {
     }
 }
 impl Skins {
+    /// Bedenin başı: (parça, merkezi parçanın kendi ekseninde, yarıçapı).
+    pub fn head(&self, b: usize) -> (usize, Vec3, f32) { self.heads[b] }
     pub fn ready(&self, b: usize) -> bool { matches!(self.slots.get(b), Some(Slot::Ready(_))) }
 }
 
@@ -46,6 +48,13 @@ fn setup(mut commands: Commands, sim: Res<Sim>, mut buffers: ResMut<Assets<Shade
         let r = Vec3::from(b.parts[0].rest.pos);
         Vec3::splat(b.parts.iter().map(|p| Vec3::from(p.rest.pos).distance(r)).fold(0.0, f32::max) + 0.45)
     }).collect();
+    // Adı "bas" olan parça; yoksa dinlenirken en yüksekteki. Merkez, eklemden uzaktaki en iri
+    // elipsoitin ortası: boyun ve burun aynı parçadadır, onlara kaymasın.
+    let heads = sim.bodies.iter().map(|b| {
+        let i = b.parts.iter().position(|p| p.name == "bas").or_else(|| (0..b.parts.len()).max_by(|&x, &y| b.parts[x].rest.pos[2].total_cmp(&b.parts[y].rest.pos[2]))).unwrap_or(0);
+        b.parts[i].shapes.iter().filter_map(|(s, q)| { let Shape::Ellipsoid { radii: [x, y, z] } = *s else { return None }; let c = Vec3::from(q.pos); Some((x * y * z * c.length().min(0.05), (i, c, x.max(y).max(z)))) })
+            .max_by(|a, b| a.0.total_cmp(&b.0)).map_or((i, Vec3::ZERO, 0.12), |e| e.1)
+    }).collect();
     // Zemine düşen temas gölgesi için parça başına küre: dinlenme duruşunda merkez ve yarıçap.
     let balls = sim.bodies.iter().map(|b| b.parts.iter().map(|p| {
         let (mut c, mut r, mut k) = (Vec3::ZERO, 0.0f32, 0.0);
@@ -54,7 +63,7 @@ fn setup(mut commands: Commands, sim: Res<Sim>, mut buffers: ResMut<Assets<Shade
         let c = Vec3::from(p.rest.pos) + q * (c / k.max(1e-6));
         [c.x, c.y, c.z, r]
     }).collect()).collect();
-    commands.insert_resource(Skins { balls, slots: sim.bodies.iter().map(|_| Slot::Empty).collect(), inv, half });
+    commands.insert_resource(Skins { balls, heads, slots: sim.bodies.iter().map(|_| Slot::Empty).collect(), inv, half });
 }
 
 /// Doku pişene kadar tek pikselli yer tutucu.

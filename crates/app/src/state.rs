@@ -9,11 +9,15 @@ pub struct Ui {
     pub menu: bool, pub help: bool, /** paneller görünür mü; beyin görünümü açık mı */ pub panels: bool, pub brain: bool, pub body: usize, pub skill: usize,
     /// None: lideri izle; Some: seçilen yaratık.
     pub picked: Option<usize>, pub focus: Option<usize>, pub speed: f32, pub paused: bool, pub rough: bool, pub ask_fresh: bool,
+    /// Kapanış sürüyor: koşu kaydedilene kadar ekran çizilir. `refused`: kayıt yazılamadığı için kapanmadı.
+    pub closing: bool, pub refused: bool,
+    /// Başlatılırken ekrandaki koşu numarası: sonraki koşu hiç başlamazsa menüye dönülür.
+    pub from: u64,
     /// Kısa ileti ve kalan süresi (s).
     pub toast: Option<(String, f32)>,
 }
 impl Ui { pub fn say(&mut self, t: impl Into<String>, s: f32) { self.toast = Some((t.into(), s)); } }
-impl Default for Ui { fn default() -> Self { Self { menu: true, help: false, panels: true, brain: false, body: 0, skill: 0, picked: None, focus: None, speed: 1.0, paused: false, rough: false, ask_fresh: false, toast: None } } }
+impl Default for Ui { fn default() -> Self { Self { menu: true, help: false, panels: true, brain: false, body: 0, skill: 0, picked: None, focus: None, speed: 1.0, paused: false, rough: false, ask_fresh: false, closing: false, refused: false, from: 0, toast: None } } }
 
 #[derive(Message, Clone, Debug)]
 pub enum Act {
