@@ -39,9 +39,10 @@ class Screen(unittest.TestCase):
         A.SAVE_DIR = tempfile.mkdtemp()
         cls.app = A.App()
 
-    def session(self, key):
+    def session(self, key, seed=1):
         """Oturum açar ve o andan sonra simülasyonun ürettiği her rasteri ayrıca toplar."""
-        self.app.start(key, True)
+        with mock.patch.object(A, "Population", lambda layout: Population(layout, seed)):
+            self.app.start(key, True)
         s, truth = self.app.session, []
         w, step = s.view, s.view.step
 
@@ -129,12 +130,14 @@ class Screen(unittest.TestCase):
         s.draw(self.app.screen, 1 / 60, 0.0)
         s.paused = True
         k = int(chip_die.MOTOR_MS / brain.TICK_MS)
-        for c in np.flatnonzero(w.alive)[:6]:       # düşenin eklem ışığı çizilmez
+        live = np.flatnonzero(w.alive)[:6]          # düşenin eklem ışığı çizilmez
+        flashes = {tuple(s.tape.last_ticks(c, k)[:, -8:].sum(0)) for c in live}
+        self.assertEqual(len(flashes), 6)           # altı ayrı desen: başkasınınki çizilirse belli olur
+        for c in live:
             seen.clear()
             s.selected = c
             s.draw(self.app.screen, 1 / 60, 0.0)
             want = np.minimum(s.tape.last_ticks(c, k)[:, -8:].sum(0) / (k / 2), 1)
-            self.assertGreater(want.max(), 0)
             np.testing.assert_allclose(seen, [want])
         s.pop.evolve(np.arange(POP, dtype=float))
         s.start_replay()                            # duraklatılmışken: henüz hiç adım atmamış dünya

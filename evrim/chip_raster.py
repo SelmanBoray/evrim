@@ -30,6 +30,15 @@ def foot_label(name):
     return base.replace("önayak", "ön ayak").replace("arkaayak", "arka ayak") + side
 
 
+def contact_lanes(parts):
+    """Temas şeritleri: (ad, sensör dizinleri, basışı dikey çizgiyle işaretlensin mi)."""
+    lanes = {}
+    for k, p in enumerate(parts):
+        lanes.setdefault(p.lane or p.name, []).append(k)
+    rows = [(foot_label(n), ks, not parts[ks[0]].lane or parts[ks[0]].kind == "foot") for n, ks in lanes.items()]
+    return sorted(rows, key=lambda r: not r[2])       # adlı şeritlerde ayaklar üstte
+
+
 def layers(world):
     """Beynin katmanları sırayla: (ad, nöron sayısı, renk). Gizli bölge halka ve ara diye ayrılır."""
     br, L = world.brains, world.layout
@@ -85,13 +94,16 @@ class Raster:
         br = world.brains
         self.sizes = (br.n_in, br.n_hid, br.n_out)
         self.layers = layers(world)
-        self.feet = [plan.parts[i] for i in world.sensor_parts]
+        feet = [plan.parts[i] for i in world.sensor_parts]
+        self.lanes = contact_lanes(feet)
+        self.is_foot = [feet[ks[0]].kind == "foot" for _, ks, _ in self.lanes]
         self.gut, self.side = px(98), px(150)
         self.pw = w - self.gut - self.side - px(20)
-        lane = px(13) if len(self.feet) <= 4 else px(8)
+        self.named = len(self.lanes) <= 4 or any(p.lane for p in feet)      # her şeridin adı sığar
+        lane = px(13) if len(self.lanes) <= 4 else px(12) if self.named else px(8)
         self.lane_h, self.lane_gap = lane - 2, lane
         self.top = px(36)
-        lanes_h = lane * len(self.feet)
+        lanes_h = lane * len(self.lanes)
         self.rate_h = px(24)
         self.rows = RowMap([n for _, n, _ in self.layers], h - self.top - lanes_h - self.rate_h - px(20), px(4))
         self.y_rate = self.rows.h + px(6)
@@ -135,8 +147,7 @@ class Raster:
             self.head = 0                    # yazılan toplam tik (bu görünümde)
             self.col_buf = np.zeros(self.rows.n_rows + 1)
             self.hist = []
-            self.touch = [-99] * len(self.feet)
-            self.air = [0] * len(self.feet)
+            self.air = [0] * len(self.lanes)
             self.compass, self.strides = None, -1
         if self.next == tape.count:
             return
@@ -191,13 +202,14 @@ class Raster:
             img[a:b, y1 - k:y1] = np.array(INTER_COL) * 0.45
             if k:
                 img[a:b, y1 - k] = INTER_COL
-            for f in range(len(self.feet)):
+            for f, (_, ks, mark) in enumerate(self.lanes):
                 y0 = self.y_lane + f * self.lane_gap
-                if contact[s, f]:
-                    if self.air[f] >= AIR:
+                part = contact[s, ks].mean()              # ortak şeritte kaçı değiyor: tümü = tam parlak
+                if part:
+                    if self.air[f] >= AIR and mark:
                         img[a, :self.y_lane] = np.maximum(img[a, :self.y_lane], foot * 0.42)
                     self.air[f] = 0
-                    img[a:b, y0:y0 + self.lane_h] = foot
+                    img[a:b, y0:y0 + self.lane_h] = foot * (0.4 + 0.6 * part)
                 else:
                     self.air[f] += 1
                     img[a:b, y0:y0 + self.lane_h] = (24, 28, 48)
@@ -220,10 +232,11 @@ class Raster:
             return
         have = tape.count - len(tape.steps)
         contact = np.array([s[3][c] for s in tape.steps])
+        contact = np.stack([contact[:, ks].any(1) for _, ks, _ in self.lanes], axis=1)
         tds = [touchdowns(contact[:, f]) for f in range(contact.shape[1])]
         if not tds:
             return
-        ref = max(range(len(tds)), key=lambda f: (len(tds[f]) >= 3, self.feet[f].kind == "foot", len(tds[f])))
+        ref = max(range(len(tds)), key=lambda f: (len(tds[f]) >= 3, self.is_foot[f], len(tds[f])))
         mark = (ref, have + int(tds[ref][-1]) if len(tds[ref]) else -1)
         if mark == self.strides:
             return
@@ -231,7 +244,7 @@ class Raster:
         ticks, spikes, _ = tape.step_slice(c, have)
         per = np.add.reduceat(spikes[:, self.sizes[0]:].astype(int), np.cumsum(ticks) - ticks, axis=0)
         res = phase_lock(per, contact[:, ref])
-        self.compass = None if res is None else (self.feet[ref], *res)
+        self.compass = None if res is None else (self.lanes[ref][0], *res)
         self.compass_img = None
 
     # ── çizim ──
@@ -268,11 +281,9 @@ class Raster:
             pygame.draw.line(s, col, (self.gut - px(6), ya), (self.gut - px(6), yb - 1), 2)
             t = text(f"{lab}  {n}", 12, col, True)
             s.blit(t, (self.gut - px(12) - t.get_width(), (ya + yb) / 2 - t.get_height() / 2))
-        k = len(self.feet)
-        if k <= 4:
-            labs = [(f, foot_label(p.name)) for f, p in enumerate(self.feet)]
-        else:                 # dar şeritlerde yalnız ilk ve son
-            labs = [(0, foot_label(self.feet[0].name)), (k - 1, foot_label(self.feet[-1].name))]
+        labs = [(f, lane[0]) for f, lane in enumerate(self.lanes)]
+        if not self.named:    # dar şeritlerde yalnız ilk ve son
+            labs = [labs[0], labs[-1]]
         for f, lab in labs:
             t = text(lab, 11, (200, 206, 226))
             s.blit(t, (self.gut - px(12) - t.get_width(),
@@ -311,7 +322,7 @@ class Raster:
             p = at(ph, R * r)
             pygame.draw.line(s, lerp(hud.BG, col, 0.35), (cx, cy), p, 1)
             pygame.draw.circle(s, lerp(hud.BG, col, 0.45 + 0.55 * float(r)), p, px(3))
-        for i, ln in enumerate((f"{strides} adım · {foot_label(foot.name)}", "merkezden uzak: kilitli")):
+        for i, ln in enumerate((f"{strides} adım · {foot}", "merkezden uzak: kilitli")):
             t = text(ln, 11, (200, 206, 226) if i == 0 else hud.DIM)
             s.blit(t, ((self.side - t.get_width()) / 2, self.h - px(40) + px(16) * i))
         return s

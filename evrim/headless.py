@@ -25,23 +25,25 @@ def main():
     t0 = time.time()
     try:
         for _ in range(a.gens):
-            r = ev.submit(a.plan, pop.genomes, a.rough, pop.gen).result()
+            r = ev.submit(a.plan, pop.genomes, a.rough, pop.gen, pop.support).result()
             pop.evolve(r[:, 0], r[:, 1] > 0.5, r[:, 2], r[:, 3])
             h = pop.history[-1]
+            note = f"destek %{100 * h['support']:3.0f}  " if h["support"] else ""
             print(f"nesil {h['gen']:3d}  en iyi {h['best']:6.2f} m  ort {h['mean']:6.2f}  "
                   f"ayakta {h['survivors']:2d}  atım {h['rate']:5.1f} Hz  bedel {h['price']:4.2f} m  "
-                  f"soy {h['lineages']:2d}  {h['top_name']}  [{time.time() - t0:5.1f}s]", flush=True)
+                  f"{note}soy {h['lineages']:2d}  {h['top_name']}  [{time.time() - t0:5.1f}s]", flush=True)
     finally:
         ev.close()
 
     be = pop.best_ever
     if be is None:
         return
-    w = World(plan, be["genome"], Terrain(a.rough, be["gen"]))
+    w = World(plan, be["genome"], Terrain(a.rough, be["gen"]), support=be["support"])
     w.run()
     s, use = w.brains.stats(0), w.brains.chip_usage()
     sn = max(w.t, 1e-9)
-    print(f"\nşampiyon {be['name']} (nesil {be['gen']}): {w.dist[0]:.2f} m, {sn:.1f} s")
+    print(f"\nşampiyon {be['name']} (nesil {be['gen']}): {w.dist[0]:.2f} m, {sn:.1f} s"
+          f"{', destekli' if be['support'] else ''}")
     print(f"{CHIP}: {use['neurons']} nöron, {use['synapses']} sinaps, {use['cores']} çekirdek, "
           f"{use['weight_bits']} bit ağırlık, {use['tick_ms']:g} ms tik")
     print(f"{s['spikes']} atım, {s['synops']} sinaps işlemi, gizli+çıktı ortalaması {s['rate_hz']:.1f} Hz")

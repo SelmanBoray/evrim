@@ -37,6 +37,11 @@ def save_path(key):
     return os.path.join(SAVE_DIR, f"{key}.npz")
 
 
+def supported(rec):
+    """Dış destekle elde edilmiş sonucun yanına yazılan not."""
+    return " (destekli)" if rec.get("support") else ""
+
+
 # ═══════════════════════════════════ OTURUM ═══════════════════════════════════
 class Session:
     def __init__(self, app, key, fresh):
@@ -113,7 +118,7 @@ class Session:
 
     def start_watch(self):
         pop = self.pop
-        self.world = World(self.plan, pop.genomes, Terrain(self.rough, pop.gen), events=True)
+        self.world = World(self.plan, pop.genomes, Terrain(self.rough, pop.gen), events=True, support=pop.support)
         self.world_rough = self.rough
         self.set_view(self.world, [pop.hue(i) for i in range(POP)], [pop.name(i) for i in range(POP)],
                       f"Nesil {pop.gen} canlı değerlendiriliyor")
@@ -122,7 +127,7 @@ class Session:
         s = self.snapshot
         if s is None:
             return
-        w = World(self.plan, s["genomes"], Terrain(s["rough"], s["gen"]), events=True)
+        w = World(self.plan, s["genomes"], Terrain(s["rough"], s["gen"]), events=True, support=s["support"])
         self.set_view(w, s["hues"], s["names"], f"Nesil {s['gen']}'in en iyi 6'sı · tekrar")
 
     def start_replay(self):
@@ -130,10 +135,11 @@ class Session:
         if not be:
             self.banners.push("HENÜZ ŞAMPİYON YOK", "önce bir nesil tamamlanmalı", DIM, 1.6)
             return
-        w = World(self.plan, be["genome"][None, :], Terrain(be.get("rough", False), be["gen"]), events=True)
+        w = World(self.plan, be["genome"][None, :], Terrain(be.get("rough", False), be["gen"]), events=True,
+                  support=be.get("support", 0.0))
         self.replay = (self.view, self.vhues, self.vnames, self.vlabel, self.tape)
         self.set_view(w, [be["hue"]], [be["name"]],
-                      f"ŞAMPİYON · {be['name']} · nesil {be['gen']} · {be['fit']:.1f} m")
+                      f"ŞAMPİYON · {be['name']} · nesil {be['gen']} · {be['fit']:.1f} m{supported(be)}")
         self.replay_end = 0.0
 
     def stop_replay(self):
@@ -148,10 +154,12 @@ class Session:
         dist, alive, price, rate = result.T
         alive = alive > 0.5
         pop = self.pop
+        by_score = pop.task.by_score
         prev = pop.best_ever["fit"] if pop.best_ever else -1e9
-        top = np.argsort(-dist)[:6]
+        top = np.argsort(-(dist - price) if by_score else -dist)[:6]
         self.snapshot = {"genomes": pop.genomes[top].copy(), "hues": [pop.hue(i) for i in top],
-                         "names": [pop.name(i) for i in top], "gen": pop.gen, "rough": self.world_rough}
+                         "names": [pop.name(i) for i in top], "gen": pop.gen, "rough": self.world_rough,
+                         "support": pop.support}
         pop.evolve(dist, alive, price, rate)
         h = pop.history[-1]
         h["rough"] = self.world_rough
@@ -163,10 +171,15 @@ class Session:
             1.0 / max(1e-3, now - self.last_gen_t)
         self.last_gen_t = now
 
-        if h["best"] > prev + 1e-9 and h["gen"] > 1:
-            self.chron.add(h["gen"], f"Yeni rekor {h['best']:.1f} m · {h['top_name']}", GOLD)
+        if h["support"] and not pop.support:
+            self.chron.add(h["gen"], "Denge desteği kalktı: artık kendi başlarına yürüyorlar.", MINT)
+        # puanla seçilen şampiyon öncekinden az yol almış olabilir; o yüzden adı rekor değildir
+        fresh = pop.best_ever["gen"] == h["gen"] if by_score else h["best"] > prev + 1e-9
+        if fresh and h["gen"] > 1:
+            self.chron.add(h["gen"], f"{'En iyi yürüyüş' if by_score else 'Yeni rekor'} {h['best']:.1f} m · {h['top_name']}"
+                                     f"{supported(h)}", GOLD)
             if not turbo:
-                self.banners.push("YENİ REKOR!", f"{h['top_name']}  ·  {h['best']:.1f} m", GOLD, 3.2)
+                self.banners.push("YENİ ŞAMPİYON!" if by_score else "YENİ REKOR!", f"{h['top_name']}  ·  {h['best']:.1f} m", GOLD, 3.2)
                 self.confetti()
         elif not turbo:
             self.banners.push(f"NESİL {h['gen']} TAMAM",
@@ -187,7 +200,7 @@ class Session:
                 if announce and len(ch.items) > before and self.mode == "turbo":
                     self.banners.push(f"{m} METRE!", f"nesil {g} · {h['top_name']}", GOLD, 2.2)
                 before = len(ch.items)
-        if self.lethal and h.get("survivors", -1) > 0:
+        if self.lethal and h.get("survivors", -1) > 0 and not h.get("support"):
             ch.add(g, "İlk kez biri 15 saniye boyunca düşmeden kaldı.", (170, 230, 255), key="s1")
             if h["survivors"] >= POP // 2:
                 ch.add(g, "Popülasyonun yarısı artık ayakta kalabiliyor.", (170, 230, 255), key="s50")
@@ -337,7 +350,7 @@ class Session:
         ev = self.app.evaluator()
         if self.batch is None:
             self.world_rough = self.rough
-            self.batch = ev.submit(self.key, self.pop.genomes, self.rough, self.pop.gen)
+            self.batch = ev.submit(self.key, self.pop.genomes, self.rough, self.pop.gen, self.pop.support)
             return
         if self.batch.done():
             r = self.batch.result()
@@ -355,7 +368,7 @@ class Session:
             if first and not self.replay:
                 self.start_showcase()
             self.world_rough = self.rough
-            self.batch = ev.submit(self.key, self.pop.genomes, self.rough, self.pop.gen)
+            self.batch = ev.submit(self.key, self.pop.genomes, self.rough, self.pop.gen, self.pop.support)
 
     def emit_dust(self, w, sp):
         if w.events is None:
@@ -390,7 +403,7 @@ class Session:
         app.backdrop.draw(screen, cam, t)
         be = self.pop.best_ever
         app.ground.draw(screen, cam, w.terrain if w else Terrain(), be["fit"] if be else None,
-                        f"REKOR {be['fit']:.1f} m" if be else "")
+                        f"{'ŞAMPİYON' if self.pop.task.by_score else 'REKOR'} {be['fit']:.1f} m" if be else "")
         if w is None:
             self.draw_turbo_wait(screen, t)
             self.draw_hud(screen, dt, t)
@@ -513,9 +526,11 @@ class Session:
             ground = f"arazi: {'engebeli' if w.terrain.rough else 'düz'}"
             if self.lethal:
                 ground = f"ayakta: {int(w.alive.sum())}/{w.P}   ·   {ground}"
+            if w.support:
+                ground += f"   ·   denge desteği %{100 * w.support:.0f}"
             info += [(62, text(self.vlabel, 12, (165, 175, 208))), (80, text(ground, 12, (165, 175, 208)))]
         if be:
-            info += [(102, text(f"rekor  {be['fit']:.1f} m", 15, GOLD, True)),
+            info += [(102, text(f"{'şampiyon' if pop.task.by_score else 'rekor'}  {be['fit']:.1f} m{supported(be)}", 15, GOLD, True)),
                      (125, text(f"{be['name']} · nesil {be['gen']}", 12, (210, 190, 130)))]
         if info:
             hud.card(screen, (px(16), y + px(54), max(t.get_width() for _, t in info) + px(26),
@@ -553,6 +568,9 @@ class Session:
             ("Ağırlıklar tam sayıdır. Duyular spike'a çevrilir, motor spike'ları eklem hedefini belirler.", 0),
             ("Her neslin sonunda ebeveynler puana göre seçilir: gidilen mesafe eksi küçük bir spike bedeli.", 0),
             ("Beyinleri çaprazlanır, küçük mutasyonlar eklenir. Rekor ise bedelsiz mesafedir.", 0),
+            ("İnsansının puanı ne kadar iyi yürüdüğüdür. Yolu adım adım sayılır: arkadaki ayak yerden", 0),
+            ("kalkıp ötekini geçmeli ve önde yere basmalı, gövde dik durmalı. Hareketin kendisi verilmez.", 0),
+            ("Başta dengeyi tutan bir destek vardır; yürüyebilenler çoğaldıkça azalır ve biter.", 0),
             ("", 0),
             ("Ekranı okumak", None),
             ("ÇİP: hücrenin dolgusu eşiğe ne kadar yaklaştığı, parlaması ateşlemesidir. Tellerde ilerleyen", 0),
@@ -564,7 +582,7 @@ class Session:
             ("ADIM KİLİDİ: noktanın yönü nöronun adımın hangi anında ateşlediği, merkezden uzaklığı bu", 0),
             ("ana ne kadar sadık olduğudur. Dıştaki parlak yay ayağın yerde olduğu bölümdür.", 0),
             ("Yaratıkta: eklem ışığı kasın zorlanması (maviden kırmızıya), halka motor spike sıklığı.", 0),
-            ("Renkler aileleri gösterir. Altın bayrak tüm zamanların rekorudur.", 0),
+            ("Renkler aileleri gösterir. Altın bayrak tüm zamanların rekoru, insansıda en iyi yürüyendir.", 0),
         ]
         w_, h_ = px(730), px(40 + 26 * len(lines))
         x, y = PANEL_X / 2 - w_ / 2 + px(40), px(96)
@@ -611,7 +629,8 @@ class Menu:
         if c["live"] is None:
             try:
                 be = Population.load(c["L"], save_path(c["key"])).best_ever
-                w = World(c["plan"], be["genome"][None, :], Terrain(be.get("rough", False), be["gen"]))
+                w = World(c["plan"], be["genome"][None, :], Terrain(be.get("rough", False), be["gen"]),
+                          support=be.get("support", 0.0))
                 c["live"] = {"be": be, "world": w, "tape": SpikeTape(w), "x0": w.torso[0].position.x}
             except Exception as e:      # kayıt okunamadı: kart duran hâliyle kalır
                 print("şampiyon gösterilemedi:", e)
@@ -620,7 +639,7 @@ class Menu:
         if not lv:
             return None
         if lv["world"].done:
-            w = World(c["plan"], lv["be"]["genome"][None, :], lv["world"].terrain)
+            w = World(c["plan"], lv["be"]["genome"][None, :], lv["world"].terrain, support=lv["world"].support)
             lv.update(world=w, tape=SpikeTape(w))
         lv["world"].step()
         lv["tape"].record(lv["world"])
@@ -688,7 +707,7 @@ class Menu:
             _wrap(screen, c["plan"].blurb, rr.x + px(20), rr.y + px(252), rr.w - px(40), 13, (170, 178, 210))
             pl = c["plan"]
             mass = sum(p.mass + sum(e[2] for e in p.extras) for p in pl.parts)
-            st = text(f"{len(pl.joints)} eklem · {mass:.0f} kg · {c['world'].brains.chip_usage()['neurons']} nöron", 12, (130, 140, 175))
+            st = text(f"{len(pl.hinges)} eklem · {mass:.0f} kg · {c['world'].brains.chip_usage()['neurons']} nöron", 12, (130, 140, 175))
             screen.blit(st, (rr.centerx - st.get_width() / 2, rr.y + px(296)))
             sv = c["save"]
             lab = f"devam: nesil {sv['gen']} · rekor {sv['record']:.1f} m" if sv else \

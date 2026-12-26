@@ -228,6 +228,11 @@ class GroundPainter:
             pygame.draw.lines(self.glow, (60, 200, 255, 110), False, pts, px(4))
             screen.blit(self.glow, band.topleft, area=band, special_flags=pygame.BLEND_ADD)
         pygame.draw.aalines(screen, (150, 240, 255), False, pts)
+        for bx0, bx1, top in terrain.blocks:              # oturulabilen kutular
+            (sx0, sy0), (sx1, sy1) = cam.to(bx0, top), cam.to(bx1, 0)
+            box = pygame.Rect(sx0, sy0, sx1 - sx0, sy1 - sy0)
+            pygame.draw.rect(screen, (30, 34, 66), box, border_radius=px(4))
+            pygame.draw.rect(screen, (150, 240, 255), box, 1, border_radius=px(4))
         # başlangıç çizgisi
         sx, sy = cam.to(0, 0)
         for y in (range(int(sy) - px(260), int(sy), px(10)) if start_line else ()):
@@ -252,9 +257,14 @@ class GroundPainter:
 _SIDE = {"far": 0, "mid": 1, "near": 2}
 
 
+# giysili gövdede ton -> (doygunluk çarpanı, parlaklık); renk yine soyun rengidir
+_TONES = {"ten": (0.36, 1.0), "saç": (0.75, 0.30), "üst": (0.80, 0.86), "alt": (0.70, 0.44), "ayakkabı": (0.10, 0.96)}
+
+
 class CreaturePainter:
     def __init__(self, plan):
         self.plan = plan
+        self.dressed = any(p.tone for p in plan.parts)
         self.order = sorted(range(len(plan.parts)),
                             key=lambda i: (_SIDE[plan.parts[i].side], plan.parts[i].kind == "torso"))
         self.glows = {}
@@ -290,18 +300,18 @@ class CreaturePainter:
         """Parçaların gövdeye göre yerel geometrisi: tüm yaratıklarda aynı, bir kez okunur."""
         if self._loc is None:
             loc = []
-            for shapes in world.shapes[0]:
-                seg = shapes[0]
-                loc.append(((seg.a.x, seg.a.y), (seg.b.x, seg.b.y), seg.radius,
-                            [((e.offset.x, e.offset.y), e.radius) for e in shapes[1:]]))
+            for p in self.plan.parts:
+                ox, oy = p.origin
+                loc.append(((p.a[0] - ox, p.a[1] - oy), (p.b[0] - ox, p.b[1] - oy), p.r, p.rb,
+                            [((e[0][0] - ox, e[0][1] - oy), e[1]) for e in p.extras]))
             self._loc = loc
         return self._loc
 
     def geometry(self, world, c, cam):
-        """Her parça için ekran uzayında (a, b, r, ekstralar, açı)."""
+        """Her parça için ekran uzayında (a, b, r_a, r_b, ekstralar, açı)."""
         ppm, cx, cy, ax, ay = cam.ppm, cam.x, cam.y, cam.ax, cam.ay
         geo = []
-        for body, ((lax, lay), (lbx, lby), r, extras) in zip(world.bodies[c], self._local(world)):
+        for body, ((lax, lay), (lbx, lby), r, r2, extras) in zip(world.bodies[c], self._local(world)):
             x, y = body.position
             ang = body.angle
             ca, sa = math.cos(ang), math.sin(ang)
@@ -311,21 +321,25 @@ class CreaturePainter:
             b = (ox + ca_p * lbx - sa_p * lby, oy - (sa_p * lbx + ca_p * lby))
             ex = [((ox + ca_p * ex_ - sa_p * ey_, oy - (sa_p * ex_ + ca_p * ey_)), er * ppm)
                   for (ex_, ey_), er in extras]
-            geo.append((a, b, r * ppm, ex, ang))
+            geo.append((a, b, r * ppm, r2 * ppm, ex, ang))
         return geo
 
     @staticmethod
-    def _capsule(surf, a, b, r, col, aa=False, edge=None):
+    def _capsule(surf, a, b, r, r2, col, aa=False, edge=None):
         dx, dy = b[0] - a[0], b[1] - a[1]
         L = math.hypot(dx, dy) or 1e-6
-        nx, ny = -dy / L * r, dx / L * r
-        poly = [(a[0] + nx, a[1] + ny), (b[0] + nx, b[1] + ny), (b[0] - nx, b[1] - ny), (a[0] - nx, a[1] - ny)]
+        dx, dy = dx / L, dy / L
+        s = max(-1.0, min(1.0, (r - r2) / L))         # konik uzuvda teğet noktaları kalın uçtan inceye kayar
+        k = math.sqrt(1 - s * s)
+        ux, uy, vx, vy = s * dx - k * dy, s * dy + k * dx, s * dx + k * dy, s * dy - k * dx
+        poly = [(a[0] + ux * r, a[1] + uy * r), (b[0] + ux * r2, b[1] + uy * r2),
+                (b[0] + vx * r2, b[1] + vy * r2), (a[0] + vx * r, a[1] + vy * r)]
         if aa:
             ipoly = [(int(px), int(py)) for px, py in poly]
             gfxdraw.filled_polygon(surf, ipoly, col)
-            for (px, py) in (a, b):
-                gfxdraw.filled_circle(surf, int(px), int(py), max(1, int(r)), col)
-                gfxdraw.aacircle(surf, int(px), int(py), max(1, int(r)), edge or col)
+            for (px, py), q in ((a, r), (b, r2)):
+                gfxdraw.filled_circle(surf, int(px), int(py), max(1, int(q)), col)
+                gfxdraw.aacircle(surf, int(px), int(py), max(1, int(q)), edge or col)
             gfxdraw.aapolygon(surf, ipoly, col)
             if edge:
                 pygame.draw.aaline(surf, edge, poly[0], poly[1])
@@ -333,17 +347,144 @@ class CreaturePainter:
         else:
             pygame.draw.polygon(surf, col, poly)
             pygame.draw.circle(surf, col, a, r)
-            pygame.draw.circle(surf, col, b, r)
+            pygame.draw.circle(surf, col, b, r2)
+
+    # ── giysili gövde ──
+    def _pieces(self):
+        """Çizim sırasıyla kapsüller. Aynı öbek (uzak kol, uzak bacak, gövde, yakın bacak, yakın kol)
+        ortak dış çizgi alır; böylece uzuvlar gövdenin önünde ve arkasında seçilir."""
+        if not hasattr(self, "_pc"):
+            def layer(p):
+                return {"far": 0, "mid": 2, "near": 4}[p.side] + (p.kind == "arm") * (1 if p.side == "near" else -1)
+            parts = sorted(enumerate(self.plan.parts), key=lambda e: (layer(e[1]), e[1].kind != "head"))
+            rows = [(i, layer(p), p.side == "far", a, b, ra, rb, tone) for i, p in parts
+                    for a, b, ra, rb, tone in [(p.a, p.b, p.r, p.rb, p.tone)] + p.decor]
+            org = np.array([self.plan.parts[row[0]].origin for row in rows])
+            self._pc = {"part": np.array([row[0] for row in rows]), "layer": [row[1] for row in rows],
+                        "look": [(row[7], row[2]) for row in rows],
+                        "A": np.array([row[3] for row in rows]) - org, "B": np.array([row[4] for row in rows]) - org,
+                        "r": np.array([row[5] for row in rows]), "r2": np.array([row[6] for row in rows])}
+            self._pc["ghost"] = self._ghost_pieces(rows, parts)
+        return self._pc
+
+    def _ghost_pieces(self, rows, parts):
+        """Kalabalık için sade çizim: [(kapsül, a ucu, b ucu)]. Uzak yandaki süsler ve küçük
+        parçalar atlanır; komşu kapsülün örttüğü uç daireleri çizilmez."""
+        own = {i: k for k, i in reversed(list(enumerate(row[0] for row in rows)))}      # parçanın kendi kapsülü
+        keep = [k for k, row in enumerate(rows)
+                if own[row[0]] == k or (not row[2] and max(row[5], row[6]) > 0.049)]
+        names = {p.name: i for i, p in parts}
+        hinge = {frozenset((names[j.parent], names[j.child])) for j in self.plan.hinges}
+        out, drawn = [], []
+        for k in keep:
+            ends = []
+            for q, r in ((rows[k][3], rows[k][5]), (rows[k][4], rows[k][6])):
+                hidden = any(math.dist(q, q2) + r <= r2 + 0.003 for i2, q2, r2 in drawn
+                             if i2 == rows[k][0] or frozenset((i2, rows[k][0])) in hinge)
+                ends.append(not hidden)
+                if not hidden:
+                    drawn.append((rows[k][0], q, r))
+            out.append((k, *ends))
+        return out
+
+    def _tones(self, hue, style):
+        key = (round(hue, 3), style, "ton")
+        if key not in self._col_cache:
+            out = []
+            for tone, far in self._pieces()["look"]:
+                k, v = _TONES[tone]
+                if style == "dead":
+                    k, v = k * 0.35, v * 0.45
+                out.append(hsv(hue, k, v * (0.50 if far else 1.0)))
+            self._col_cache[key] = out
+        return self._col_cache[key]
+
+    @staticmethod
+    def _shape(ax, ay, bx, by, r, r2):
+        """Konik kapsüllerin dört teğet noktası: dizi (..., 4, 2)."""
+        dx, dy = bx - ax, by - ay
+        ln = np.hypot(dx, dy) + 1e-9
+        dx, dy = dx / ln, dy / ln
+        s = np.clip((r - r2) / ln, -1.0, 1.0)
+        k = np.sqrt(1 - s * s)
+        ux, uy, vx, vy = s * dx - k * dy, s * dy + k * dx, s * dx + k * dy, s * dy - k * dx
+        return np.stack([np.stack([ax + ux * r, ay + uy * r], -1), np.stack([bx + ux * r2, by + uy * r2], -1),
+                         np.stack([bx + vx * r2, by + vy * r2], -1), np.stack([ax + vx * r, ay + vy * r], -1)], -2)
+
+    def _screen(self, bodies, cam):
+        """(yaratık, kapsül) uç noktaları ekran uzayında."""
+        pc = self._pieces()
+        n = len(self.plan.parts)
+        pos = np.array([tuple(b.position) for b in bodies]).reshape(-1, n, 2)[:, pc["part"]]
+        ang = np.fromiter((b.angle for b in bodies), float, len(bodies)).reshape(-1, n)[:, pc["part"]]
+        ca, sa = np.cos(ang) * cam.ppm, np.sin(ang) * cam.ppm
+        ox, oy = cam.ax + (pos[..., 0] - cam.x) * cam.ppm, cam.ay - (pos[..., 1] - cam.y) * cam.ppm
+        return [v for L in (pc["A"], pc["B"])
+                for v in (ox + ca * L[:, 0] - sa * L[:, 1], oy - (sa * L[:, 0] + ca * L[:, 1]))]
+
+    def _draw_dressed(self, surf, world, c, cam, hue, style):
+        """Seçili yaratık: iki kat çözünürlükte çizilip küçültülür, kenarlar yumuşak olur."""
+        pc, cols, k = self._pieces(), self._tones(hue, style), 2
+        ax, ay, bx, by = (v[0] for v in self._screen(world.bodies[c], cam))
+        r, r2 = np.maximum(pc["r"] * cam.ppm, 1.2), np.maximum(pc["r2"] * cam.ppm, 1.2)
+        pad = float(r.max()) + 4
+        x0, y0 = math.floor(min(ax.min(), bx.min()) - pad), math.floor(min(ay.min(), by.min()) - pad)
+        w, h = int(max(ax.max(), bx.max()) + pad - x0) + 1, int(max(ay.max(), by.max()) + pad - y0) + 1
+        if not surf.get_rect().colliderect((x0, y0, w, h)):
+            return
+        line = hsv(hue, 0.75, 0.16 if style != "dead" else 0.10)
+        big = pygame.Surface((w * k, h * k), pygame.SRCALPHA)
+        big.fill((*line, 0))
+        ax, bx, ay, by = (ax - x0) * k, (bx - x0) * k, (ay - y0) * k, (by - y0) * k
+        rim = max(2.0, 0.011 * cam.ppm * k)
+        fill = (r * k, r2 * k, self._shape(ax, ay, bx, by, r * k, r2 * k))
+        edge = (r * k + rim, r2 * k + rim, self._shape(ax, ay, bx, by, r * k + rim, r2 * k + rim))
+        for layer in sorted(set(pc["layer"])):
+            here = [i for i, v in enumerate(pc["layer"]) if v == layer]
+            for (ra, rb, quad), flat in ((edge, line), (fill, None)):
+                for i in here:
+                    col = flat or cols[i]
+                    pygame.draw.polygon(big, col, quad[i].tolist())
+                    pygame.draw.circle(big, col, (ax[i], ay[i]), ra[i])
+                    pygame.draw.circle(big, col, (bx[i], by[i]), rb[i])
+        surf.blit(pygame.transform.smoothscale(big, (w, h)), (x0, y0))
+        for i, p in enumerate(self.plan.parts):           # göz: yüzün önünde, burnun üstünde
+            if p.kind == "head":
+                b = world.bodies[c][i]
+                ca, sa = math.cos(b.angle), math.sin(b.angle)
+                lx, ly = p.a[0] + 0.048 - p.origin[0], p.a[1] - 0.014 - p.origin[1]
+                sx, sy = cam.to(b.position.x + ca * lx - sa * ly, b.position.y + sa * lx + ca * ly)
+                self._eye(surf, sx, sy, 0.052 * cam.ppm, b.angle, style)
+
+    def _many_dressed(self, surf, world, cs, cam, hues, alive):
+        pc = self._pieces()
+        r, r2 = np.maximum(pc["r"] * cam.ppm, 1.2), np.maximum(pc["r2"] * cam.ppm, 1.2)
+        ax, ay, bx, by = self._screen([b for c in cs for b in world.bodies[c]], cam)
+        quads = self._shape(ax, ay, bx, by, r, r2).tolist()
+        A, B = np.stack([ax, ay], -1).tolist(), np.stack([bx, by], -1).tolist()
+        rl, rl2 = r.tolist(), r2.tolist()
+        poly, circ = pygame.draw.polygon, pygame.draw.circle
+        for k, c in enumerate(cs):
+            cols, q, a, b = self._tones(hues[c], "ghost" if alive[c] else "dead"), quads[k], A[k], B[k]
+            for i, start, end in pc["ghost"]:
+                col = cols[i]
+                poly(surf, col, q[i])
+                if start:
+                    circ(surf, col, a[i], rl[i])
+                if end:
+                    circ(surf, col, b[i], rl2[i])
 
     def draw(self, surf, world, c, cam, hue, style="ghost"):
+        if self.dressed:
+            return self._draw_dressed(surf, world, c, cam, hue, style)
         geo = self.geometry(world, c, cam)
         cols, edges = self._colors(hue, style)
         hero = style == "hero"
         for i in self.order:
-            a, b, r, ex, ang = geo[i]
+            a, b, r, r2, ex, ang = geo[i]
             col = cols[i]
             edge = edges[i] if hero else None
-            self._capsule(surf, a, b, max(r, 1.5), col, aa=hero, edge=edge)
+            self._capsule(surf, a, b, max(r, 1.5), max(r2, 1.5), col, aa=hero, edge=edge)
             for k, ((cx, cy), er) in enumerate(ex):
                 if hero:
                     gfxdraw.filled_circle(surf, int(cx), int(cy), int(er), col)
@@ -361,12 +502,14 @@ class CreaturePainter:
         """Hayalet yaratıkları toplu çizer: geometri tüm yaratıklar için tek numpy geçişinde."""
         if not cs:
             return
+        if self.dressed:
+            return self._many_dressed(surf, world, cs, cam, hues, alive)
         loc = self._local(world)
         if not hasattr(self, "_LA"):
             self._LA = np.array([l[0] for l in loc])
             self._LB = np.array([l[1] for l in loc])
-            self._R = np.array([l[2] for l in loc])
-            self._EX = [(i, np.array(e[0]), e[1]) for i, l in enumerate(loc) for e in l[3]]
+            self._R, self._R2 = np.array([l[2] for l in loc]), np.array([l[3] for l in loc])
+            self._EX = [(i, np.array(e[0]), e[1]) for i, l in enumerate(loc) for e in l[4]]
         nb = len(loc)
         bodies = [b for c in cs for b in world.bodies[c]]
         pos = np.array([tuple(b.position) for b in bodies]).reshape(len(cs), nb, 2)
@@ -380,15 +523,11 @@ class CreaturePainter:
 
         axs, ays = tf(self._LA)
         bxs, bys = tf(self._LB)
-        r = np.maximum(self._R * cam.ppm, 1.5)
-        dx, dy = bxs - axs, bys - ays
-        ln = np.hypot(dx, dy) + 1e-9
-        nx, ny = -dy / ln * r, dx / ln * r
-        quads = np.stack([np.stack([axs + nx, ays + ny], -1), np.stack([bxs + nx, bys + ny], -1),
-                          np.stack([bxs - nx, bys - ny], -1), np.stack([axs - nx, ays - ny], -1)], 2).tolist()
+        r, r2 = np.maximum(self._R * cam.ppm, 1.5), np.maximum(self._R2 * cam.ppm, 1.5)
+        quads = self._shape(axs, ays, bxs, bys, r, r2).tolist()
         A = np.stack([axs, ays], -1).tolist()
         B = np.stack([bxs, bys], -1).tolist()
-        rl = r.tolist()
+        rl, rl2 = r.tolist(), r2.tolist()
         ex = []
         for i, off, er in self._EX:
             exx = ox[:, i] + ca[:, i] * off[0] - sa[:, i] * off[1]
@@ -402,7 +541,7 @@ class CreaturePainter:
                 col = cols[i]
                 poly(surf, col, q[i])
                 circ(surf, col, a[i], rl[i])
-                circ(surf, col, b[i], rl[i])
+                circ(surf, col, b[i], rl2[i])
             for i, pts, er in ex:
                 circ(surf, cols[i], pts[k], er)
 

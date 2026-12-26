@@ -267,7 +267,7 @@ class Die:
             self._stat_t = tape.count
             st, price = world.brains.stats(c), float(world.result()[c, 2])
             vals = ((si(st["spikes"]), "spike"), (si(st["synops"]), "sinaps olayı"),
-                    (si(st["energy_j"], "J"), "tahmini enerji"), (f"{st['rate_hz']:.0f} Hz", f"bedeli {price:.2f} m"))
+                    (si(st["energy_j"], "J"), "tahmini enerji"), (f"{st['rate_hz']:.0f} Hz", f"{'kesinti' if world.task.by_score else 'bedeli'} {price:.2f} m"))
             s = self._stat_img = pygame.Surface((self.w, px(44)), pygame.SRCALPHA)
             cw = (self.w - px(24)) / 4
             for i, (v, lab) in enumerate(vals):

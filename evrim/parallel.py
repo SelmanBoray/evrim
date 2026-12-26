@@ -6,10 +6,11 @@ import numpy as np
 
 
 def _eval_chunk(args):
-    plan_key, genomes, rough, seed = args
+    plan_key, genomes, rough, seed, *rest = args          # rest: dış destek payı, görev adı
+    support, task = (rest + [0.0, None][len(rest):])
     from .bodies import PLANS
     from .sim import Terrain, World
-    w = World(PLANS[plan_key], genomes, Terrain(rough, seed))
+    w = World(PLANS[plan_key], genomes, Terrain(rough, seed), support=support, task=task)
     return w.run()
 
 
@@ -18,10 +19,11 @@ class Evaluator:
         self.workers = workers or max(1, (os.cpu_count() or 2) - 1)
         self.pool = ProcessPoolExecutor(self.workers)
 
-    def submit(self, plan_key, genomes, rough, seed):
-        """Arka planda değerlendirir; .done() / .result() olan bir nesne döner."""
+    def submit(self, plan_key, genomes, rough, seed, support=0.0, task=None):
+        """Arka planda değerlendirir; .done() / .result() olan bir nesne döner. task: sim.TASKS'taki
+        ad, None gövdenin kendi görevi."""
         chunks = np.array_split(genomes, min(self.workers, len(genomes)))
-        futs = [self.pool.submit(_eval_chunk, (plan_key, c, rough, seed)) for c in chunks]
+        futs = [self.pool.submit(_eval_chunk, (plan_key, c, rough, seed, support, task)) for c in chunks]
         return _Batch(futs)
 
     def close(self):

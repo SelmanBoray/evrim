@@ -144,6 +144,59 @@ class Kurallar(unittest.TestCase):
         with mock.patch.object(brain, "P_MUT", 0.05), mock.patch.object(sim, "SPIKE_PRICE", 0.02):
             self.assertEqual(self.kimlik(), önce)
 
+    def test_arazinin_biçimi_kimliktedir(self):
+        önce, kur = self.kimlik(), sim.Terrain.__init__
+
+        def seyrek(t, *a, **kw):
+            kur(t, *a, **kw)
+            t.xs = t.xs * 1.1                    # yükseklikler aynı, aralık başka
+        with mock.patch.object(sim.Terrain, "__init__", seyrek):
+            self.assertNotEqual(self.kimlik(), önce)
+
+    def test_öngerilimin_sınırı_girer_yayılımı_girmez(self):
+        önce = self.kimlik()
+        for ad, (lo, hi, yayılım) in brain.BIAS.items():
+            with mock.patch.dict(brain.BIAS, {ad: (lo, hi, yayılım + 1)}):
+                self.assertEqual(self.kimlik(), önce)
+            with mock.patch.dict(brain.BIAS, {ad: (lo, hi - 1, yayılım)}):
+                self.assertNotEqual(self.kimlik(), önce)
+
+    def test_görevin_kuralı_yalnız_kendi_gövdesinin_kimliğinde(self):
+        insan, W = PLANS["insansi"], sim.Walk
+        önce, öteki = self.kimlik(insan), self.kimlik()
+        self.assertNotEqual(rules.fingerprint(insan, "mesafe"), önce)
+        değişimler = [mock.patch.object(W, ad, değer) for ad, değer in (
+            ("lag", 0.08), ("min_h", 0.71), ("MAX_LEAN", 59.0), ("PUSH", 0.11), ("PUSHES", 5), ("HOLD", (400.0, 41.0)),
+            ("pose", "oturma"), ("lethal", ("baş",)), ("LIFT", 0.11), ("ALIVE", 0.2), ("COST", dict(W.COST, kol=0.4)))]
+        değişimler.append(mock.patch.object(sim, "SPIKE_PRICE", 0.02))           # puanın parçası
+        değişimler.append(mock.patch.object(W, "YENİ_KURAL", 1, create=True))
+        itme, adım = W.before, W.steps
+        değişimler.append(mock.patch.object(W, "before", lambda t, w: itme(t, w) if w.t < 10 else None))
+        değişimler.append(mock.patch.object(W, "steps", lambda t, w: (adım(t, w), w.tally["yol"].__iadd__(0.01))))
+        for d in değişimler:
+            with d:
+                self.assertNotEqual(self.kimlik(insan), önce)
+                self.assertEqual(self.kimlik(), öteki)
+        self.assertEqual(self.kimlik(insan), önce)
+
+    def test_seçim_ayarı_ve_yeni_görev_kaydı_geçersiz_kılmaz(self):
+        önce = [self.kimlik(PLANS[k]) for k in ORDER]
+
+        class Otur(sim.Task):
+            pose, min_h, EŞİK = "oturma", 0.3, 2.0
+        insan = copy.deepcopy(PLANS["insansi"])
+        insan.poses["yeni"] = next(iter(insan.poses.values()))
+        self.assertEqual(self.kimlik(insan), önce[ORDER.index("insansi")])
+        değişimler = [mock.patch.dict(sim.TASKS, otur=Otur())]
+        for ad in rules.TASK_FREE:
+            self.assertTrue(hasattr(sim.Walk, ad))
+        değişimler += [mock.patch.object(sim.Walk, ad, değer) for ad, değer in (
+            ("islands", 2), ("tournament", (5, 3)), ("elite", (2, 2)), ("mutation", (0.3, 0.5)), ("memory", 0.5),
+            ("merge", 10), ("cross", (0.1, 0.1)), ("support", 0.5), ("GOOD", 2.0), ("FADE", (5, 0.1)))]
+        for d in değişimler:
+            with d:
+                self.assertEqual([self.kimlik(PLANS[k]) for k in ORDER], önce)
+
     def test_başka_kuralların_kaydı_reddedilir(self):
         plan = PLANS["tirtil"]
         with tempfile.TemporaryDirectory() as d:
