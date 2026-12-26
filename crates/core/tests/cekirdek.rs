@@ -52,6 +52,20 @@ fn evolution_repeats_and_continues_from_a_save() {
 }
 
 #[test]
+fn equal_scores_do_not_move_the_family() {
+    let (body, task) = (Arc::new(body::stand_in(false)), TASKS[0]);
+    for families in [1, 16] {
+        let mut p = Population::new(&body.layout, 3, Tuning { families, ..Tuning::default() }, 0.0);
+        p.generation = 41;                                       // sınavsız bir nesil
+        let (born, before) = (p.newborns(&body.layout), p.families.clone());
+        let out: Vec<Outcome> = (0..POP).map(|i| Outcome { value: i as f64, score: 1.0, ..Outcome::default() }).collect();
+        p.evolve(&body, task, &born, &out);
+        assert!(p.families.iter().zip(&before).all(|(a, b)| a.mean == b.mean));
+        assert_eq!(p.progress.stats[0].best, (POP - 1) as f32);     // en uzağa giden, en puanlı değil
+    }
+}
+
+#[test]
 fn mirrored_creature_walks_the_mirrored_way() {
     // aynalı beyin + aynalı gövde: yan sapması olmayan koşulda halka fazı dışında simetrik algı tablosu
     let b = body::stand_in(false);
@@ -123,7 +137,7 @@ fn every_body_file_loads_and_runs() {
         assert_eq!(w.brain.cores(), 1, "{key}");
     } }
 }
-/// Ekranın güvendiği tanımlar: dünya ekseninde dinlenme pozu, her kasın kendi motor nöronu, renk 0..1.
+/// Ekranın güvendiği tanımlar: dünya ekseninde dinlenme pozu, her kasın kendi motor nöronu öbeği, renk 0..1.
 #[test]
 fn screen_contract_holds() {
     for b in body::all(false) {
@@ -134,7 +148,7 @@ fn screen_contract_holds() {
             assert!((d.xpos()[(i + 1) * 3 + k] as f32 - p.rest.pos[k] - (d.xpos()[3 + k] as f32 - b.info.parts[0].rest.pos[k])).abs() < 1e-3 || d.qpos()[3] < 0.9999, "{} {}", b.key, p.name);
         } }
         let motor = b.info.groups.last().unwrap();
-        let mut n: Vec<usize> = b.info.joints.iter().flat_map(|j| [Some(j.neurons.0), j.neurons.1]).flatten().map(|n| n + b.info.inputs).collect();
+        let mut n: Vec<usize> = b.info.joints.iter().flat_map(|j| [Some(j.neurons.0), j.neurons.1]).flatten().flat_map(|n| n..n + b.info.pool).map(|n| n + b.info.inputs).collect();
         n.sort();
         assert_eq!(n, (motor.start..motor.start + motor.len).collect::<Vec<_>>(), "{}", b.key);
         assert_eq!(b.info.joints.len(), b.motors.len());

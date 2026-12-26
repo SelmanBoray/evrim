@@ -24,7 +24,8 @@ pub enum Side { Left, Right, Middle }
 pub struct Part { pub name: String, pub parent: Option<usize>, pub side: Side, pub rest: Pose, pub mass: f32, pub shapes: Vec<(Shape, Pose)> }
 
 /// Kaslı bir serbestlik derecesi; yaylı (kassız) eklemler listede yoktur. `neurons`: kası süren motor nöronu
-/// (spike satırında girişlerden sonraki dizin); orta hat kaslarında ikincisi ters yöne çeker.
+/// (spike satırında girişlerden sonraki dizin) öbeğinin ilki, öbekte art arda
+/// `BodyInfo::pool` nöron vardır; orta hat kaslarında ikinci öbek ters yöne çeker.
 #[derive(Clone, Debug)]
 pub struct Joint { pub name: String, pub title: String, pub side: Side, pub part: usize, pub range: [f32; 2], pub torque: f32, pub neurons: (usize, Option<usize>) }
 
@@ -41,6 +42,8 @@ pub struct BodyInfo {
     pub parts: Vec<Part>, pub joints: Vec<Joint>, pub contacts: Vec<String>, pub skills: Vec<Skill>,
     /// Bir spike satırı = girişler, sonra nöronlar. `inputs` giriş sayısı, `neurons` nöron sayısı.
     pub inputs: usize, pub neurons: usize, pub groups: Vec<Group>, pub tick_ms: f32,
+    /// Bir kası aynı yöne birlikte süren motor nöronu sayısı.
+    pub pool: usize,
 }
 
 /// `hue`: aile rengi, renk çemberinde 0..1 (derece değil).

@@ -16,6 +16,8 @@ ui_mat!(ChartMat, "grafik.wesl");
 pub const COLS: usize = 900;
 pub const MINI: usize = 400;
 const HEAD: usize = 80;
+/// Parlamaların sönme hızı (1/s).
+const FADE: f32 = 20.0;
 // Tampon boyları sabittir: arayüz malzemesi, boyu değişen tamponun eskisine bağlı kalır.
 const WORDS: usize = 16;
 const CELLS: usize = 32 + WORDS * 32;
@@ -26,17 +28,17 @@ const CHART: usize = 420;
 pub const GROUP_COL: [Color; 5] = [Color::srgb(0.56, 0.80, 0.75), Color::srgb(0.96, 0.74, 0.25), Color::srgb(0.95, 0.91, 0.82), Color::srgb(0.95, 0.45, 0.28), Color::srgb(0.70, 0.72, 0.95)];
 fn lin(c: Color) -> Vec3 { let l = c.to_linear(); Vec3::new(l.red, l.green, l.blue) }
 
-/// Şeritteki bir bant: ad, satır sayısı, üst ve alt (0..1).
+/// Şeritteki bir bant: ad, nöron sayısı, satır başına nöron, üst ve alt (0..1).
 #[derive(Clone, PartialEq)]
-pub struct Band { pub title: String, pub start: usize, pub len: usize, pub y: [f32; 2], pub col: usize, pub bar: bool }
+pub struct Band { pub title: String, pub start: usize, pub len: usize, pub pool: usize, pub y: [f32; 2], pub col: usize, pub bar: bool }
 #[derive(Resource, Default)]
 pub struct Brain {
     pub strip: Handle<ShaderBuffer>, pub mini: Handle<ShaderBuffer>, pub chip: Handle<ShaderBuffer>, pub chart: Handle<ShaderBuffer>,
     pub key: Option<(u64, usize, usize, u64)>, pub bands: Vec<Band>, words: usize, head: usize, bits: Vec<u32>,
     /// Nöron ve giriş başına sönen parlama; eklem başına motor spike'ı.
     glow: Vec<f32>, joint: Vec<f32>, last_tick: u64,
-    /// Motor nöronu -> eklem.
-    drives: Vec<Option<usize>>,
+    /// Motor nöronu -> eklem ve bir spike'ının eklem ışığına katkısı.
+    drives: Vec<Option<(usize, f32)>>,
     pub muscles: Vec<Section>, pub layout_rev: u32, chart_rev: usize,
 }
 #[derive(Component)]
@@ -76,17 +78,21 @@ fn layout(br: &mut Brain, b: &BodyInfo) {
     br.glow = vec![0.0; b.inputs + b.neurons];
     br.joint = vec![0.0; b.joints.len()];
     br.drives = vec![None; b.neurons];
-    for (j, x) in b.joints.iter().enumerate() { for n in [Some(x.neurons.0), x.neurons.1].into_iter().flatten() { if let Some(d) = br.drives.get_mut(n) { *d = Some(j); } } }
+    for (j, x) in b.joints.iter().enumerate() { 
+        // Işık sürekli sönerken (FADE) bütün öbek tepe sıklığında (4 tikte bir) atınca 1'de durur: parlaklık kasın sıklığıdır.
+        let gain = if b.pool > 1 { FADE * b.tick_ms * 4e-3 / (b.pool * (1 + x.neurons.1.is_some() as usize)) as f32 } else { 1.0 };
+        for n in [Some(x.neurons.0), x.neurons.1].into_iter().flatten().flat_map(|n| n..n + b.pool) { if let Some(d) = br.drives.get_mut(n) { *d = Some((j, gain)); } }
+    }
     // Bantlar: nöron öbekleri ve temaslar; duyu kanalları çipte görünür. Her satır aynı yükseklikte ki spike'lar seçilsin.
-    let mut v: Vec<(String, usize, usize, usize, bool)> = vec![];
-    for g in b.groups.iter().filter(|g| g.start >= b.inputs) { v.push((g.title.clone(), g.start, g.len, 1 + v.len() % 4, false)); }
-    if nc > 0 { v.push(("Temas".into(), b.inputs + b.neurons, nc, 0, true)); }
-    let w: Vec<f32> = v.iter().map(|x| (x.2 as f32).max(4.0)).collect();
+    let mut v: Vec<(String, usize, usize, usize, usize)> = vec![];      // son: satır başına nöron, 0: temas
+    for g in b.groups.iter().filter(|g| g.start >= b.inputs) { v.push((g.title.clone(), g.start, g.len, 1 + v.len() % 4, if g.title == "Motor" { b.pool } else { 1 })); }
+    if nc > 0 { v.push(("Temas".into(), b.inputs + b.neurons, nc, 0, 0)); }
+    let w: Vec<f32> = v.iter().map(|x| ((x.2 / x.4.max(1)) as f32).max(4.0)).collect();
     let sum: f32 = w.iter().sum();
     let gap = 0.022;
     let k = (1.0 - gap * (v.len() - 1) as f32) / sum;
     let mut y = 0.0;
-    br.bands = v.into_iter().zip(w).map(|(x, w)| { let y0 = y; y += w * k + gap; Band { title: x.0, start: x.1, len: x.2, col: x.3, bar: x.4, y: [y0, y0 + w * k] } }).collect();
+    br.bands = v.into_iter().zip(w).map(|(x, w)| { let y0 = y; y += w * k + gap; Band { title: x.0, start: x.1, len: x.2, col: x.3, bar: x.4 == 0, pool: x.4, y: [y0, y0 + w * k] } }).collect();
     br.muscles = sections(b);
     br.layout_rev += 1;
 }
@@ -164,7 +170,7 @@ fn feed(mut br: ResMut<Brain>, sim: Res<Sim>, time: Res<Time>, mut buffers: ResM
         if br.key.is_none_or(|k| k.1 != cur.body || k.0 != cur.run) || br.bands.is_empty() { layout(br, b); } else { br.bits.fill(0); br.glow.fill(0.0); br.joint.fill(0.0); }
         br.key = Some(key);
     }
-    let decay = (-time.delta_secs() * 20.0).exp();
+    let decay = (-time.delta_secs() * FADE).exp();
     for g in br.glow.iter_mut().chain(&mut br.joint) { *g *= decay; }
     let n = b.inputs + b.neurons;
     {
@@ -175,7 +181,7 @@ fn feed(mut br: ResMut<Brain>, sim: Res<Sim>, time: Res<Time>, mut buffers: ResM
             for (i, _) in t.iter().take(n.min(br.words * 32)).enumerate().filter(|x| *x.1 != 0) {
                 br.bits[slot + (i >> 5)] |= 1 << (i & 31);
                 br.glow[i] = 1.0;
-                if i >= b.inputs && let Some(j) = br.drives[i - b.inputs] { br.joint[j] = 1.0; }
+                if i >= b.inputs && let Some((j, g)) = br.drives[i - b.inputs] { br.joint[j] = (br.joint[j] + g).min(1.0); }
             }
             for (c, _) in fo.contacts.iter().enumerate().filter(|x| *x.1) { let i = n + c; if c < b.contacts.len() && i < br.words * 32 { br.bits[slot + (i >> 5)] |= 1 << (i & 31); } }
             br.head = (br.head + 1) % COLS;
@@ -191,7 +197,7 @@ fn feed(mut br: ResMut<Brain>, sim: Res<Sim>, time: Res<Time>, mut buffers: ResM
         (h[4], h[5]) = (window as u32, (br.last_tick % 250) as u32);
         for (i, x) in bands.iter().take(9).enumerate() {
             let c = lin(GROUP_COL[x.col]);
-            h[8 + i * 8..16 + i * 8].copy_from_slice(&[x.start as u32, x.len as u32, x.y[0].to_bits(), x.y[1].to_bits(), c.x.to_bits(), c.y.to_bits(), c.z.to_bits(), x.bar as u32]);
+            h[8 + i * 8..16 + i * 8].copy_from_slice(&[x.start as u32, x.len as u32, x.y[0].to_bits(), x.y[1].to_bits(), c.x.to_bits(), c.y.to_bits(), c.z.to_bits(), x.pool as u32]);
         }
         buf.clear();
         buf.extend_from_slice(&h);
@@ -236,7 +242,9 @@ fn chart(mut br: ResMut<Brain>, sim: Res<Sim>, mut buffers: ResMut<Assets<Shader
     let top = chart_top(s);
     let k = s.len().div_ceil(400).max(1);
     let mut v = vec![[0.0, top.0, top.1, 0.0]];
-    v.extend(s.chunks(k).map(|c| [c.iter().fold(0.0f32, |a, x| a.max(x.best)), c.iter().map(|x| x.mean).sum::<f32>() / c.len() as f32, 0.0, 0.0]));
+    // aile sayısı yalnız soy tükenip yenileri gelince artar
+    let anew = |i: usize| i > 0 && s[i].families > s[i - 1].families;
+    v.extend(s.chunks(k).enumerate().map(|(n, c)| [c.iter().fold(0.0f32, |a, x| a.max(x.best)), c.iter().map(|x| x.mean).sum::<f32>() / c.len() as f32, (n * k..n * k + c.len()).any(anew) as u8 as f32, 0.0]));
     v[0][0] = (v.len() - 1) as f32;
     v.resize(CHART, [0.0; 4]);
     if let Some(mut b) = buffers.get_mut(&br.chart) { b.clear(); b.extend_from_slice(&v); }
@@ -249,7 +257,7 @@ pub fn chart_top(s: &[GenStats]) -> (f32, f32) {
 }
 
 /// Kas atınca, oynattığı uzvun içindeki sinir ışır: eklemden uzvun ucuna ince bir çizgi. Parlaklık yalnız
-/// gerçek motor spike'larından gelir; beyin görünümünde sönük sinirler de hafifçe seçilir.
+/// o kasın gerçek motor spike'larından gelir; beyin görünümünde sönük sinirler de hafifçe seçilir.
 fn nerves(mut commands: Commands, br: Res<Brain>, sim: Res<Sim>, ui: Res<Ui>, res: Res<NerveRes>, mut q: Query<(&Nerve, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>)>, cam: Query<&GlobalTransform, With<Camera3d>>) {
     let have = q.iter().count();
     let on = sim.cur.as_ref().filter(|c| !ui.menu && c.focus.is_some() && !c.poses.is_empty() && c.mode != Mode::Turbo);
@@ -321,10 +329,11 @@ mod tests {
             for x in &br.bands { for i in x.start..x.start + x.len { seen[i] += 1; } }
             assert!(seen.iter().enumerate().all(|(i, &k)| k == usize::from(i >= b.inputs)), "{}", b.key);
             assert!(br.bands.last().unwrap().y[1] < 1.0001 && br.bands.len() <= 9);
-            // Motor öbeğinin her nöronu tam bir kası sürer; her kasın nöronu vardır.
+            // Motor öbeğinin her nöronu tam bir kası sürer; her kasın her yönünü bir öbek nöron çeker.
             let g = b.groups.iter().find(|g| g.title == "Motor").unwrap();
             assert_eq!(br.drives.iter().flatten().count(), g.len, "{}", b.key);
             assert!(br.drives.iter().enumerate().all(|(i, d)| d.is_some() == (i + b.inputs >= g.start && i + b.inputs < g.start + g.len)));
+            for (j, x) in b.joints.iter().enumerate() { assert_eq!(br.drives.iter().flatten().filter(|d| d.0 == j).count(), b.pool * (1 + x.neurons.1.is_some() as usize), "{}", x.name); }
             // Her kas panelde bir kez görünür, orta hat kası sol sütuna düşmez.
             let mut j = vec![0; b.joints.len()];
             for s in &br.muscles { for r in &s.rows { for (k, side) in [(r.1, Side::Left), (r.2, Side::Right)] { if let Some(k) = k { j[k] += 1; assert_eq!(b.joints[k].side, if s.paired { side } else { Side::Middle }); } } } }

@@ -28,7 +28,7 @@ enum Field { Gen, Clock, Alive, Mode, Record, RecordBy, Name(usize), Val(usize),
 #[derive(Component)] struct MuscleNode;
 #[derive(Resource, Default)] struct Muscle(Handle<ShaderBuffer>);
 #[derive(Resource, Default, PartialEq, Clone)]
-struct View { menu: bool, help: bool, panels: bool, brain: bool, turbo: bool, champ: bool, ask: bool, body: usize, skill: usize, rev: u32, runs: u64, quality: Option<Quality>, ready: bool, closing: bool, refused: bool, trouble: Option<std::sync::Arc<str>> }
+struct View { menu: bool, help: bool, panels: bool, brain: bool, turbo: bool, champ: bool, support: bool, ask: bool, body: usize, skill: usize, rev: u32, runs: u64, quality: Option<Quality>, ready: bool, closing: bool, refused: bool, trouble: Option<std::sync::Arc<str>> }
 
 pub struct HudPlugin;
 impl Plugin for HudPlugin {
@@ -184,7 +184,7 @@ fn scale(mut s: ResMut<UiScale>, cam: Query<&Camera>) {
 fn build(mut commands: Commands, ui: Res<Ui>, sim: Res<Sim>, br: Res<Brain>, fo: Res<Fonts>, mut view: ResMut<View>, roots: Query<Entity, With<Root>>, q: Res<Quality>, skins: Res<Skins>, muscle: Res<Muscle>,
     mut sm: ResMut<Assets<StripMat>>, mut cm: ResMut<Assets<ChipMat>>, mut gm: ResMut<Assets<ChartMat>>) {
     let mode = sim.mode();
-    let v = View { menu: ui.menu, help: ui.help, panels: ui.panels, brain: ui.brain, turbo: mode == Mode::Turbo, champ: mode == Mode::Champion, ask: ui.ask_fresh, body: ui.body, skill: ui.skill, rev: br.layout_rev, runs: sim.cur.as_ref().map_or(0, |c| c.run), quality: Some(*q), ready: skins.ready(ui.body), closing: ui.closing, refused: ui.refused, trouble: sim.trouble.clone() };
+    let v = View { menu: ui.menu, help: ui.help, panels: ui.panels, brain: ui.brain, turbo: mode == Mode::Turbo, champ: mode == Mode::Champion, support: sim.cur.as_ref().is_some_and(|c| c.support > 0.001), ask: ui.ask_fresh, body: ui.body, skill: ui.skill, rev: br.layout_rev, runs: sim.cur.as_ref().map_or(0, |c| c.run), quality: Some(*q), ready: skins.ready(ui.body), closing: ui.closing, refused: ui.refused, trouble: sim.trouble.clone() };
     if *view == v { return; }
     *view = v.clone();
     for e in &roots { commands.entity(e).despawn(); }
@@ -297,7 +297,7 @@ fn status(p: &mut Kids, fo: &Fonts, v: &View, chart: Handle<ChartMat>) {
         p.spawn(Node { align_items: AlignItems::Baseline, ..row(12.0) }).with_children(|p| { live(p, &fo.bold, 84.0, CREAM, Field::Gen); p.spawn(Node { margin: UiRect::bottom(px(12)), align_self: AlignSelf::FlexEnd, ..default() }).with_children(|p| text(p, &fo.cond, 30.0, DIM, if v.champ { "nesilden" } else { "nesil" })); });
         p.spawn((Node { width: percent(100), height: px(6), border_radius: BorderRadius::all(px(3)), ..default() }, BackgroundColor(Color::srgba(0.95, 0.92, 0.85, 0.16)))).with_children(|p| { p.spawn((ClockBar, Node { width: percent(0), height: percent(100), border_radius: BorderRadius::all(px(3)), ..default() }, BackgroundColor(YELLOW))); });
         p.spawn(Node { margin: UiRect::top(px(7)), ..between() }).with_children(|p| { live(p, &fo.medium, 19.0, CREAM, Field::Clock); live(p, &fo.medium, 19.0, CREAM, Field::Alive); });
-        live(p, &fo.body, 16.0, DIM, Field::Support);
+        if v.support { live(p, &fo.body, 16.0, DIM, Field::Support); }
         p.spawn(Node { margin: UiRect::top(px(8)), align_items: AlignItems::Baseline, ..between() }).with_children(|p| { live(p, &fo.cond, 27.0, YELLOW, Field::Record); live(p, &fo.body, 17.0, DIM, Field::RecordBy); });
         p.spawn((Node { width: percent(100), height: px(74), margin: UiRect::top(px(8)), ..default() }, MaterialNode(chart)));
         p.spawn(Node { margin: UiRect::top(px(4)), ..between() }).with_children(|p| { p.spawn(row(12.0)).with_children(|p| { text(p, &fo.semi, 15.0, BEST, "en iyi"); text(p, &fo.semi, 15.0, GROUP_COL[0], "ortalama"); }); live(p, &fo.body, 15.0, DIM, Field::Top); });
@@ -345,7 +345,7 @@ fn board(p: &mut Kids, fo: &Fonts, sim: &Sim, br: &Brain, strip: Handle<StripMat
         // spike akışı
         p.spawn(Node { flex_grow: 1.0, flex_basis: px(0), ..col(8.0) }).with_children(|p| {
             p.spawn(between()).with_children(|p| {
-                p.spawn(Node { align_items: AlignItems::Baseline, ..row(14.0) }).with_children(|p| { text(p, &fo.cond, 20.0, CREAM, "SPIKE AKIŞI"); text(p, &fo.body, 16.0, DIM, format!("her satır bir nöron, her çubuk bir spike · son {} saniye, sağ kenar şimdi", num(COLS as f32 * b.tick_ms / 1000.0, 1))); });
+                p.spawn(Node { align_items: AlignItems::Baseline, ..row(14.0) }).with_children(|p| { text(p, &fo.cond, 20.0, CREAM, "SPIKE AKIŞI"); text(p, &fo.body, 16.0, DIM, format!("motor satırı bir kasın {} nöronu, ötekiler tek nöron · son {} saniye, sağ kenar şimdi", b.pool, num(COLS as f32 * b.tick_ms / 1000.0, 1))); });
                 live(p, &fo.semi, 18.0, YELLOW, Field::Who);
             });
             p.spawn(Node { width: percent(100), height: px(H), column_gap: px(12), ..default() }).with_children(|p| {
@@ -417,11 +417,11 @@ fn help(p: &mut Kids, fo: &Fonts, menu: bool) {
             p.spawn(Node { height: px(14), ..default() });
             p.spawn(Node { column_gap: px(54), ..default() }).with_children(|p| {
                 p.spawn(Node { width: px(650), ..col(15.0) }).with_children(|p| for (h, t) in [
-                    ("Kimse yürümeyi öğretmez", "Her yaratık rastgele kurulmuş bir spiking beyinle başlar. İlk nesilleri çocuk yürüteci gibi bir askı tutar; ayakta kaldıkça gevşer, sonunda kalkar. Süre bitince en iyiler çoğalır, çocukları küçük farklarla doğar, kalanlar elenir. Yürüyüş nesiller içinde kendiliğinden çıkar."),
+                    ("Kimse yürümeyi öğretmez", "Her yaratık rastgele kurulmuş bir spiking beyinle başlar. Onu tutan bir şey yoktur: ilk nesiller bir iki saniyede düşer. Süre bitince en iyiler çoğalır, çocukları küçük farklarla doğar, kalanlar elenir. Yürüyüş nesiller içinde kendiliğinden çıkar. 180 nesilde yürüyemeyen soylar tükenir, yerlerine rastgele beyinli yeni aileler gelir; grafikteki kesikli çizgi o andır. Rekor silinmez."),
                     ("Beyin", "Nöronlar birbirine yalnız spike yollar: ya var ya yok. Kurallar Intel'in Loihi 1 çipindendir, ama bu bir benzetimdir; gerçek çip çalışmaz. Enerji değeri yayımlanmış çip ölçümlerinden hesaplanan bir tahmindir."),
-                    ("Spike akışı", "Her satır bir nöron, her çubuk gerçek bir spike'tır; sağ kenar şu andır. Sade görünümde yalnız kasları süren motor nöronları, B ile açılan beyin görünümünde bütün nöronlar akar. Dolu şerit: o bölge yere değiyor."),
-                    ("Çip ve kaslar", "Karenin dolması zar geriliminin eşiğe yaklaşmasıdır; dolunca nöron atar ve kare parlar. Uzvun içinde ışıyan çizgi, onu oynatan motor nöronunun attığı andır. Kas çubuğu komutu, altındaki ince çizgi harcanan torku gösterir."),
-                    ("Zemin", "Kalın beyaz çizgiler 5 metre arayladır. Kırmızı çizgi bu bedenin rekorudur. Giysi ve tüy rengi aileyi gösterir; düşenin rengi solar."),
+                    ("Spike akışı", "Her çubuk gerçek bir spike'tır, sağ kenar şu andır. Her satır bir nörondur; motor satırı ise bir kası aynı yöne çeken 6 nöronu birlikte gösterir, sık attıkça parlar. Sade görünümde yalnız motor satırları, B ile açılan beyin görünümünde hepsi akar. Dolu şerit: o bölge yere değiyor."),
+                    ("Çip ve kaslar", "Karenin dolması zar geriliminin eşiğe yaklaşmasıdır; dolunca nöron atar ve kare parlar. Uzvun içinde ışıyan çizgi, onu oynatan motor nöronları sık attıkça parlar. Kas çubuğu komutu, altındaki ince çizgi harcanan torku gösterir."),
+                    ("Zemin", "Kalın beyaz çizgiler 5 metre arayladır. Kırmızı çizgi bu bedenin rekorudur: şampiyonun 64 ayrı denemede yürüdüğü yolun ortalaması, bu yüzden tek denemede geçilebilir. Giysi ve tüy rengi aileyi gösterir; düşenin rengi solar."),
                 ] { p.spawn(col(2.0)).with_children(|p| { text(p, &fo.cond, 25.0, YELLOW, h); para(p, &fo.body, 19.0, CREAM, t, 650.0); }); });
                 p.spawn(col(7.0)).with_children(|p| {
                     text(p, &fo.cond, 25.0, YELLOW, "Tuşlar");
@@ -452,13 +452,30 @@ fn ranks(sim: &Sim) -> Vec<usize> {
     v.truncate(5);
     v
 }
-fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar: Query<&mut Node, With<ClockBar>>, mut dots: Query<(&Dot, &mut BackgroundColor)>, time: Res<Time>, mut wait: Local<f32>, mut top: Local<Vec<usize>>) {
+/// İzlenenin son iki saniyedeki yürüyüş hızı (m/s), gövdenin yerinden. Baştaki duruş hızı düşük göstermez; düşende yoktur.
+#[derive(Default)]
+struct Pace { who: (u64, u64), at: std::collections::VecDeque<(f32, f32)> }
+impl Pace {
+    fn add(&mut self, who: (u64, u64), t: f32, x: f32) {
+        // geri sıçrama: şampiyon yeni tura başladı
+        if self.who != who || self.at.back().is_some_and(|b| t < b.0 || x < b.1 - 1.0) { self.who = who; self.at.clear(); }
+        if self.at.back().is_none_or(|b| t > b.0) { self.at.push_back((t, x)); }
+        while self.at.len() > 2 && t - self.at[1].0 >= 2.0 { self.at.pop_front(); }
+    }
+    fn get(&self) -> Option<f32> { let (a, b) = (self.at.front()?, self.at.back()?); (b.0 - a.0 >= 1.0).then(|| (b.1 - a.1) / (b.0 - a.0)) }
+}
+fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar: Query<&mut Node, With<ClockBar>>, mut dots: Query<(&Dot, &mut BackgroundColor)>, time: Res<Time>, mut wait: Local<f32>, mut top: Local<Vec<usize>>, mut pace: Local<Pace>) {
     let Some(c) = &sim.cur else { return };
     if ui.menu { return; }
     // Sıralama saniyede dört kez değişir, sayılar okunabilsin.
     *wait -= time.delta_secs();
     let slow = *wait <= 0.0;
     if slow { *wait = 0.2; *top = ranks(&sim); }
+    // nesil arası beklenirken süre durur ama yürüyüş sürer: ölçü benzetim saatiyledir
+    if slow && let Some(i) = sim.shown(&ui) && let (Some(x), Some(p)) = (c.creatures.get(i), c.poses.get(i * sim.bodies[c.body].parts.len())) {
+        if x.alive { pace.add((c.run, x.id), c.clock as f32, p.pos[0]); } else { pace.at.clear(); }
+    }
+    let speed = pace.get().map_or(String::new(), |v| format!(" · {} m/s", num(v.max(0.0), 1)));
     let pr = &sim.progress;
     let u = unit(&sim);
     let fo = c.focus.as_ref();
@@ -469,7 +486,7 @@ fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar
         let s = match *f {
             Field::Toast => ui.toast.as_ref().map_or(String::new(), |t| t.0.clone()),
             Field::Gen => format!("{}.", c.generation),
-            Field::Support => if c.support > 0.001 { format!("askı desteği %{}", num(c.support * 100.0, 0)) } else { "desteksiz, kendi dengesiyle".into() },
+            Field::Support => format!("askı desteği %{}", num(c.support * 100.0, 0)),
             Field::Mode => upper(&format!("{} · {}", sim.bodies[c.body].title, if c.mode == Mode::Champion { "şampiyon tekrarı".into() } else { sim.bodies[c.body].skills.get(c.skill).map_or(String::new(), |s| s.title.clone()) })),
             Field::SpeedT => if c.paused { "DURDU".into() } else if ui.speed != 1.0 { format!("×{}", num(ui.speed, if ui.speed < 0.3 { 2 } else if ui.speed < 1.0 { 1 } else { 0 })) } else { String::new() },
             Field::Clock => format!("{} / {} sn", num(c.time, 1), num(c.duration, 0)),
@@ -485,7 +502,7 @@ fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar
             Field::Note(i) => pr.notes.iter().rev().nth(i).map_or(if i == 0 { "Henüz dönüm noktası yok.".into() } else { String::new() }, |n| format!("{}. nesil: {}", n.0, n.1)),
             Field::Turbo => pr.stats.last().map_or("İlk nesil koşuyor…".into(), |s| format!("son nesil: en iyi {} {u} · ortalama {} {u} · ayakta kalan {} · {} aile", num(s.best, 1), num(s.mean, 1), s.alive, s.families)),
             Field::TurboSub => format!("saniyede {} nesil", num(c.gens_per_s, if c.gens_per_s < 10.0 { 1 } else { 0 })),
-            Field::Tag => sim.shown(&ui).map_or(String::new(), |i| format!("{} · {} {u}", if c.mode == Mode::Champion { format!("Şampiyon #{}", c.creatures.get(i).map_or(0, |x| x.id)) } else { name(i) }, num(c.creatures.get(i).map_or(0.0, |x| x.value), 1))),
+            Field::Tag => sim.shown(&ui).map_or(String::new(), |i| format!("{} · {} {u}", if c.mode == Mode::Champion { format!("Şampiyon #{}", c.creatures.get(i).map_or(0, |x| x.id)) } else { name(i) }, num(c.creatures.get(i).map_or(0.0, |x| x.value), 1)) + &speed),
         };
         if t.0 != s { t.0 = s; }
     }
@@ -538,6 +555,17 @@ mod tests {
     }
     #[test]
     fn sayi_ve_buyuk_harf() { assert_eq!(num(13.72, 1), "13,7"); assert_eq!(upper("insansı ışık"), "İNSANSI IŞIK"); assert_eq!(big(1_250_000), "1,2 mn"); }
+    /// Duran başlangıç iki saniye sonra ölçüden çıkar; yaratık ya da tur değişince ölçü baştan başlar.
+    #[test]
+    fn hiz_yerden_olculur() {
+        let mut p = Pace::default();
+        for k in 0..=25 { let t = k as f32 * 0.2; p.add((1, 7), t, (t - 1.0).max(0.0) * 1.2); if k == 4 { assert_eq!(p.get(), None); } }
+        assert!((p.get().unwrap() - 1.2).abs() < 0.01);
+        p.add((1, 7), 5.2, 0.0);
+        assert_eq!(p.get(), None);
+        p.add((1, 8), 5.4, 0.0);
+        assert_eq!(p.get(), None);
+    }
     #[test]
     fn hiz_hep_gecerli() { for s in [0.0, -1.0, f32::NAN, f32::INFINITY] { assert_eq!(speed(s), None); } assert_eq!((speed(0.25), speed(1e9)), (Some(0.25), Some(32.0))); }
 }

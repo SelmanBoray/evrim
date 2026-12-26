@@ -1,4 +1,4 @@
-// İlerleme: en iyi ve ortalama, nesil nesil.
+// İlerleme: en iyi ve ortalama, nesil nesil. Kesikli dikey çizgi: soy tükendi, yeni aileler başladı.
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 @group(1) @binding(0) var<storage, read> d: array<vec4<f32>>;
 
@@ -23,6 +23,8 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
         db = min(db, seg(p, vec2(xa, (1.0 - a.x / top) * in.size.y), vec2(xb, (1.0 - b.x / top) * in.size.y)));
         dm = min(dm, seg(p, vec2(xa, (1.0 - a.y / top) * in.size.y), vec2(xb, (1.0 - b.y / top) * in.size.y)));
     }
+    let near = clamp(i32(round(p.x / dx)), 0, n - 1);
+    if d[1 + near].z > 0.5 && abs(p.x - f32(near) * dx) < 1.0 && fract(p.y / 8.0) < 0.6 { c = vec4(0.93, 0.88, 0.78, 0.6); }
     let j = clamp(i, 0, n - 1);
     let mean = mix(d[1 + j].y, d[1 + min(j + 1, n - 1)].y, fract(p.x / dx));
     if v < mean { c = max(c, vec4(0.56, 0.78, 0.74, 0.16)); }

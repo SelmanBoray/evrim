@@ -1,7 +1,7 @@
 //! Kayıt: tek dosya, sonunda SHA-256 özeti. Başında kuralların kimliği durur; kimliği tutmayan ya da
 //! bozuk kayıt silinmez, üstüne yazılmaz, `-eski-N` adıyla kenara alınır. Aynı kaydı tek süreç yazar (`Slot`).
 use crate::body::Body;
-use crate::evolve::{Best, EXAM, Family, Population, Tuning, exam};
+use crate::evolve::{Best, FINAL, Family, Population, Tuning, exam};
 use crate::rng::Rng;
 use crate::world::{Cond, Task, World};
 use evrim_kontrat::{Champion, GenStats, Progress};
@@ -11,7 +11,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
-const MAGIC: &[u8; 8] = b"EVRIM3D1";
+const MAGIC: &[u8; 8] = b"EVRIM3D2";
 fn sha(parts: &[&[u8]]) -> [u8; 32] { let mut h = Sha256::new(); for p in parts { h.update((p.len() as u64).to_le_bytes()); h.update(p); } h.finalize().into() }
 
 /// Kuralların kimliği: gövde dosyası, görev kuralları ve iki sabit beynin kısa koşusu. Koşu; beyin, algı,
@@ -32,8 +32,12 @@ pub fn fingerprint(body: &Arc<Body>, task: &dyn Task) -> [u8; 32] {
         let o = w.outcome(task);
         for x in [o.value, o.score] { probe.extend(((x * 1e4).round() as i64).to_le_bytes()); }
     }
-    let genes: Vec<u8> = l.genes.iter().flat_map(|g| [g.lo.to_le_bytes(), g.hi.to_le_bytes(), (g.spread as i16).to_le_bytes()].concat()).collect();
-    sha(&[MAGIC, b"mujoco 4.2.0", body.xml.as_bytes(), task.rules().as_bytes(), &genes, &probe])
+    let genes: Vec<u8> = l.genes.iter().flat_map(|g| [g.lo.to_le_bytes(), g.hi.to_le_bytes(), ((g.spread * 16.0) as i16).to_le_bytes(), ((g.density * 1e4) as i16).to_le_bytes()].concat()).collect();
+    // gürültünün biçimi koşuya girmez, ayrıca örneklenir
+    let mut e: Vec<f32> = (0..l.size()).map(|_| r.normal() as f32).collect();
+    l.shape(&mut e);
+    let shape: Vec<u8> = e.iter().flat_map(|x| ((x * 1e3).round() as i32).to_le_bytes()).collect();
+    sha(&[MAGIC, format!("{:?}", l.plan).as_bytes(), &shape, b"mujoco 4.2.0", body.xml.as_bytes(), task.rules().as_bytes(), &genes, &probe])
 }
 
 pub fn path(dir: &Path, body: &str, skill: &str) -> PathBuf { dir.join(format!("{body}-{skill}.evrim")) }
@@ -42,13 +46,14 @@ pub fn path(dir: &Path, body: &str, skill: &str) -> PathBuf { dir.join(format!("
 /// rekoru başka bir ölçekle alınmıştır ve yeniden ölçülür. 0: bilinmiyor.
 pub fn exam_tag(body: &Arc<Body>, task: &dyn Task) -> u64 {
     let g = body.layout.random(&mut Rng::new(5));
-    let probe: Vec<u8> = exam(body, task, &[&g], EXAM, 1.0).iter().flat_map(|m| ((m.0 * 1e4).round() as i64).to_le_bytes()).collect();
-    u64::from_le_bytes(sha(&[&probe, &(EXAM as u64).to_le_bytes()])[..8].try_into().unwrap()).max(1)
+    let probe: Vec<u8> = exam(body, task, &[&g], FINAL, 0.0).iter().flat_map(|m| [m.value, m.score]).flat_map(|x| ((x * 1e4).round() as i64).to_le_bytes()).collect();
+    u64::from_le_bytes(sha(&[&probe, &(FINAL as u64).to_le_bytes()])[..8].try_into().unwrap()).max(1)
 }
-/// Şampiyonun değerini bugünkü sınavla yeniden ölçer.
+/// Şampiyonun değerini ve puanını bugünkü uzun sınavla (rekoru veren sınav) yeniden ölçer.
 pub fn remeasure(pop: &mut Population, body: &Arc<Body>, task: &dyn Task) {
     let Some(b) = &mut pop.best else { return };
-    b.info.value = exam(body, task, &[&b.genome], EXAM, b.support as f64)[0].0 as f32;
+    let m = exam(body, task, &[&b.genome], FINAL, b.support as f64)[0];
+    (b.info.value, b.mark) = (m.value as f32, m.score as f32);
     pop.progress.champion = Some(b.info.clone());
 }
 
@@ -150,14 +155,14 @@ pub fn write(p: &Path, id: &[u8; 32], pop: &Population) -> io::Result<()> { Slot
 fn encode(id: &[u8; 32], exam: u64, pop: &Population) -> Vec<u8> {
     let mut w = W(vec![]);
     w.0.extend(MAGIC); w.0.extend(id);
-    w.u(pop.seed); w.u(pop.generation as u64); w.u(pop.support.to_bits());
+    w.u(pop.seed); w.u(pop.generation as u64); w.u(pop.support.to_bits()); w.u(pop.since as u64); w.f(pop.reached);
     let t = pop.tuning;
     w.fs(&[t.sigma, t.lr, t.momentum, t.families as f32]);
     w.u(pop.families.len() as u64);
     for f in &pop.families { w.u(f.id as u64); w.f(f.score); w.fs(&f.mean); w.fs(&f.speed); }
     w.u(pop.best.is_some() as u64);
     if let Some(b) = &pop.best {
-        w.u(b.info.id); w.u(b.info.generation as u64); w.fs(&[b.info.value, b.support]);
+        w.u(b.info.id); w.u(b.info.generation as u64); w.fs(&[b.info.value, b.support, b.mark]);
         w.u(b.genome.len() as u64); for g in &b.genome { w.0.extend(g.to_le_bytes()) }
     }
     w.u(pop.progress.stats.len() as u64);
@@ -180,6 +185,7 @@ pub fn open(p: &Path, id: &[u8; 32], body: &Body) -> Option<(Population, u64)> {
     let mut r = R(data);
     if r.take(8)? != MAGIC || r.take(32)? != id { return None; }
     let (seed, generation, support) = (r.u()?, r.u()? as u32, f64::from_bits(r.u()?));
+    let (since, reached) = (r.u()? as u32, r.f()?);
     let t = r.fs()?;
     let size = body.layout.size();
     let families: Vec<Family> = (0..r.n()?).map(|_| Some(Family { id: r.u()? as u32, score: r.f()?, mean: r.fs()?, speed: r.fs()? })).collect::<Option<_>>()?;
@@ -187,12 +193,12 @@ pub fn open(p: &Path, id: &[u8; 32], body: &Body) -> Option<(Population, u64)> {
     let best = if r.u()? == 1 {
         let (id, generation, v) = (r.u()?, r.u()? as u32, r.fs()?);
         let genome: Vec<i16> = (0..r.n()?).map(|_| Some(i16::from_le_bytes(r.take(2)?.try_into().ok()?))).collect::<Option<_>>()?;
-        if v.len() != 2 || !body.layout.valid(&genome) { return None; }
-        Some(Best { info: Champion { id, generation, value: v[0], unsupported: v[1] == 0.0 }, genome, support: v[1] })
+        if v.len() != 3 || !body.layout.valid(&genome) { return None; }
+        Some(Best { info: Champion { id, generation, value: v[0], unsupported: v[1] == 0.0 }, genome, support: v[1], mark: v[2] })
     } else { None };
     let stats = (0..r.n()?).map(|_| Some(GenStats { generation: r.u()? as u32, alive: r.u()? as u32, families: r.u()? as u32, best: r.f()?, mean: r.f()?, rate_hz: r.f()? })).collect::<Option<_>>()?;
     let notes = (0..r.n()?).map(|_| { let g = r.u()? as u32; let n = r.n()?; Some((g, String::from_utf8(r.take(n)?.into()).ok()?)) }).collect::<Option<_>>()?;
     let exam = r.u().unwrap_or(0);                               // ilk kayıtlarda yoktu
-    Some((Population { seed, generation, support, tuning: Tuning { sigma: t[0], lr: t[1], momentum: t[2], families: t[3] as usize }, families,
+    Some((Population { seed, generation, support, tuning: Tuning { sigma: t[0], lr: t[1], momentum: t[2], families: t[3] as usize }, families, since, reached,
         progress: Progress { stats, champion: best.as_ref().map(|b| b.info.clone()), notes }, best }, exam))
 }

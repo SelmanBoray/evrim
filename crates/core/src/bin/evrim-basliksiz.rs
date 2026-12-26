@@ -1,8 +1,12 @@
 //! Ekransız evrim ve ölçüm.
-//!   evrim-basliksiz evrim [--govde dort] [--nesil 200] [--tohum 1] [--is 10] [--sigma s] [--hiz lr] [--aile n]
+//!   evrim-basliksiz evrim [--govde dort] [--nesil 200 | --dakika 25] [--tohum 1] [--surdur] [--is 10] [--sigma s] [--hiz lr] [--aile n]
+//!       kaydı çalışma klasöründe kayitlar/3d/<gövde>-t<tohum>.evrim olarak bırakır
+//!   evrim-basliksiz sinav --govde insansi --kayit yol [--poz yol] [--uzun]
+//!       kayıttaki şampiyonu 64 görülmemiş koşulda 15 s yürütür; --uzun: 180 s itmeli ve tek itmeli sınavlar da
 //!   evrim-basliksiz olcum [--govde dort]
-use evrim_core::{body::{self, Body, CTRL_DT}, brain::Brain, evolve::*, rng::Rng, world::*};
-use std::{sync::Arc, time::Instant};
+use evrim_core::{body::{self, Body, CTRL_DT, frame}, brain::Brain, evolve::*, kontrat::Side, rng::{Rng, mix}, save, world::*};
+use rayon::prelude::*;
+use std::{path::Path, sync::Arc, time::Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,31 +23,147 @@ fn main() {
     println!("{}: {} kas, {} algı, {} nöron, {} gen, {:.1} kg, fizik {:.2} ms x {}", body.key, body.motors.len(), body.layout.n_in, body.layout.neurons(), body.layout.size(), body.mass, CTRL_DT * 1000.0 / body.substeps as f64, body.substeps);
     match args.first().map(String::as_str) {
         Some("olcum") => measure(&body),
+        Some("sinav") => {
+            let path = opt("--kayit").expect("--kayit gerekli");
+            let p = save::read(Path::new(&path), &save::fingerprint(&body, TASKS[0]), &body).expect("kayıt bozuk ya da başka kurallarla evrilmiş");
+            let best = p.best.expect("şampiyon yok");
+            println!("{}", report(&body, &best.genome, best.support as f64));
+            if let Some(f) = opt("--poz") { film(&body, &best.genome, best.support as f64, &f); }
+            if args.iter().any(|a| a == "--uzun") { long(&body, &best.genome); }
+        }
         _ => {
             let d = Tuning::default();
             let t = Tuning { sigma: num("--sigma", d.sigma as f64) as f32, lr: num("--hiz", d.lr as f64) as f32, momentum: num("--ivme", d.momentum as f64) as f32, families: num("--aile", d.families as f64) as usize };
-            evolve(&body, num("--tohum", 1.0) as u64, num("--nesil", 200.0) as u32, t, num("--destek", 1.0));
+            evolve(&body, num("--tohum", 1.0) as u64, num("--nesil", 1e6) as u32, num("--dakika", 1e6), t, num("--destek", 0.0), num("--satir", 15.0), args.iter().any(|a| a == "--surdur"));
         }
     }
 }
 
-fn evolve(body: &Arc<Body>, seed: u64, gens: u32, t: Tuning, support: f64) {
+fn evolve(body: &Arc<Body>, seed: u64, gens: u32, minutes: f64, t: Tuning, support: f64, every: f64, resume: bool) {
     let (task, mut p, mut worlds, t0) = (TASKS[0], Population::new(&body.layout, seed, t, support), vec![], Instant::now());
-    for g in 1..=gens {
+    let mut told = -1e9;
+    let path = save::path(Path::new("kayitlar/3d"), &format!("{}-t{seed}", body.key), task.key());
+    let id = save::fingerprint(body, task);
+    if resume && let Some(old) = save::read(&path, &id, body) {
+        p = old;
+        if let Some(b) = &mut p.best { b.mark = exam(body, task, &[&b.genome], FINAL, b.support as f64)[0].score as f32; }
+        println!("t{seed}: nesil {} kaydından sürüyor", p.generation);
+    }
+    for g in p.generation..=gens {
         let born = p.newborns(&body.layout);
         let out = evaluate(&mut worlds, body, task, &born, p.cond());
-        let (s, n) = (p.support, out.len() as f64);
+        let (s, n, now) = (p.support, out.len() as f64, t0.elapsed().as_secs_f64());
         p.evolve(body, task, &born, &out);
-        if g % (gens / 12).max(1) == 0 || g == 1 {
+        let last = g == gens || now > minutes * 60.0;
+        if now - told > every * 60.0 / 10.0 || last {
+            told = now;
             let st = p.progress.stats.last().unwrap();
             let c = p.best.as_ref().unwrap();
-            println!("t{seed} nesil {g:4} destek {s:.2} | en iyi {:5.2} m, ort {:5.2} m, ayakta {:3}, süre {:4.1} s, puan {:6.2} | şampiyon {:5.2} m (nesil {}, {}) | {:.0} s",
-                st.best, st.mean, st.alive, out.iter().map(|o| o.time).sum::<f64>() / n, out.iter().map(|o| o.score).sum::<f64>() / n, c.info.value, c.info.generation, if c.info.unsupported { "desteksiz" } else { "destekli" }, t0.elapsed().as_secs_f64());
+            println!("t{seed} nesil {g:4} destek {s:.2} | en iyi {:5.2} m, ort {:5.2} m, nitelik {:.2}, ayakta {:3}, süre {:4.1} s, puan {:6.2} | şampiyon {:5.2} m (nesil {}, {}) | {:.0} s",
+                st.best, st.mean, out.iter().map(|o| o.quality).sum::<f64>() / n, st.alive, out.iter().map(|o| o.time).sum::<f64>() / n, out.iter().map(|o| o.score).sum::<f64>() / n, c.info.value, c.info.generation, if c.info.unsupported { "desteksiz" } else { "destekli" }, now);
+            save::write(&path, &id, &p).unwrap();
+        }
+        if last { break; }
+    }
+    for (g, n) in &p.progress.notes { println!("  {g}: {n}"); }
+    println!("SON ortalama t{seed}: {}", report(body, &p.mean_genome(&body.layout), 0.0));
+    println!("SON şampiyon t{seed}: {}", report(body, &p.best.as_ref().unwrap().genome, 0.0));
+}
+
+/// Bir yürüyüşün gözle aranan özellikleri, puanlamadan bağımsız ölçülür.
+#[derive(Default)]
+struct Gait { time: f64, alive: bool, speed: f64, steps: usize, turns: f64, knee: f64, apart: f64, crossed: f64, pitch: f64, height: f64, fly: f64, arms: f64, shoulder: f64, elbow: f64, drift: f64, cadence: f64 }
+fn gait(body: &Arc<Body>, genome: &[i16], c: Cond, seconds: f64) -> Gait {
+    let mut w = World::new(body, genome, c);
+    let leg: Vec<Option<usize>> = ["diz_sol", "diz_sag"].iter().map(|n| body.motors.iter().position(|m| m.name == *n)).collect();
+    let angle = |w: &World, i: usize| w.d.qpos()[body.motors[i].qadr];
+    let walkers: Vec<usize> = (0..body.limbs.len()).filter(|k| body.limbs[*k].side != Side::Middle).collect();
+    let mut down = vec![true; body.limbs.len()];
+    let (mut bend, mut lifted, mut last) = (vec![0f64; body.limbs.len()], vec![0.0; body.limbs.len()], vec![usize::MAX; body.limbs.len()]);
+    let mut g = Gait::default();
+    let (mut n, mut bends, mut good, mut arm) = (0.0, 0.0, 0.0, [0f64; 3]);
+    let x0 = w.d.qpos()[0];
+    while w.t < seconds - 1e-9 && w.alive {
+        w.step(TASKS[0], None);
+        n += 1.0;
+        let q = w.d.qpos();
+        g.pitch += frame(&q[3..7]).pitch.to_degrees();
+        g.height += q[2] / body.height;
+        if !w.contacts.iter().any(|c| *c) { g.fly += 1.0; }
+        if let Some([al, ar, ll, lr]) = body.arms {
+            let (a, l) = (angle(&w, al) - angle(&w, ar), angle(&w, lr) - angle(&w, ll));
+            for (s, x) in arm.iter_mut().zip([a * l, a * a, l * l]) { *s += x; }
+            g.shoulder += 0.5 * (angle(&w, al) + angle(&w, ar)).to_degrees();
+        }
+        if let Some(e) = body.motors.iter().position(|m| m.name == "dirsek_sol") { g.elbow += angle(&w, e).to_degrees(); }
+        for &k in &walkers {
+            let l = &body.limbs[k];
+            let on = l.touch.iter().any(|t| w.contacts[*t]);
+            if !on { lifted[k] += CTRL_DT; if let Some(j) = leg[(l.side == Side::Right) as usize] { bend[k] = bend[k].max(angle(&w, j)); } }
+            if on && !down[k] && lifted[k] > 0.08 {
+                let pos = |k: usize| { let l = &body.limbs[k]; let p = w.d.site_xpos(); [0, 1].map(|c| l.touch.iter().map(|t| p[body.touch[*t].1 * 3 + c]).sum::<f64>() / l.touch.len() as f64) };
+                let (a, b) = (pos(k), pos(l.twin));
+                let gap = (a[1] - b[1]) * if l.side == Side::Left { 1.0 } else { -1.0 };
+                g.steps += 1;
+                g.apart += gap;
+                if gap < 0.02 { g.crossed += 1.0; }
+                if last[k] != 0 { good += 1.0; }
+                last[k] = 0; last[l.twin] = 1;
+                bends += bend[k].to_degrees();
+            }
+            if on { bend[k] = 0.0; lifted[k] = 0.0; }
+            down[k] = on;
         }
     }
-    let c = p.best.as_ref().unwrap();
-    let e = exam(body, task, &[&c.genome], 64, 0.0)[0];
-    println!("SONUÇ t{seed}: şampiyon nesil {}, 64 yeni koşulda desteksiz ortalama {:.2} m, %{:.0} ayakta; {:.2} nesil/s", c.info.generation, e.0, e.1 * 100.0, gens as f64 / t0.elapsed().as_secs_f64());
+    let s = (g.steps as f64).max(1.0);
+    let q = w.d.qpos();
+    (g.time, g.alive, g.speed, g.drift) = (w.t, w.alive, (q[0] - x0) / w.t.max(0.1), q[1].abs());
+    (g.turns, g.knee, g.apart, g.crossed, g.cadence) = (good / s, bends / s, g.apart / s, g.crossed / s, g.steps as f64 / w.t.max(0.1));
+    for x in [&mut g.pitch, &mut g.height, &mut g.fly, &mut g.shoulder, &mut g.elbow] { *x /= n; }
+    g.arms = if arm[1] * arm[2] > 0.0 { arm[0] / (arm[1] * arm[2]).sqrt() } else { 0.0 };
+    g
+}
+/// Kabul ölçüsü: 15 s ayakta, dik, sırayla basan, dizini büken, bacağını çaprazlamayan, gerçekten ilerleyen.
+fn passes(g: &Gait) -> bool { g.alive && g.pitch.abs() < 12.0 && g.height > 0.9 && g.turns > 0.9 && g.knee > 30.0 && g.crossed < 0.1 && g.fly < 0.1 && g.speed > 0.4 }
+fn report(body: &Arc<Body>, genome: &[i16], support: f64) -> String {
+    let r: Vec<Gait> = (0..64u64).into_par_iter().map(|k| gait(body, genome, Cond { seed: mix(0xACCE_97 ^ k << 20), support }, 15.0)).collect();
+    let m = |f: fn(&Gait) -> f64| r.iter().map(f).sum::<f64>() / r.len() as f64;
+    format!("destek {support:.2}, 15 s ayakta %{:.0}, düzgün %{:.0}, süre {:.1} s, hız {:.2} m/s, adım/s {:.2}, sıralı {:.2}, salınan diz {:.0}°, ayak arası {:.0} mm, çapraz {:.2}, öne eğim {:.0}°, boy {:.2}, uçuş {:.2}, kol uyumu {:.2}, omuz {:.0}°, dirsek {:.0}°, yana kayma {:.1} m",
+        100.0 * m(|g| g.alive as u8 as f64), 100.0 * m(|g| passes(g) as u8 as f64), m(|g| g.time), m(|g| g.speed), m(|g| g.cadence), m(|g| g.turns), m(|g| g.knee), 1000.0 * m(|g| g.apart), m(|g| g.crossed),
+        m(|g| g.pitch), m(|g| g.height), m(|g| g.fly), m(|g| g.arms), m(|g| g.shoulder), m(|g| g.elbow), m(|g| g.drift))
+}
+/// Bir denemenin pozları: satır başına qpos, 60 Hz.
+fn film(body: &Arc<Body>, genome: &[i16], support: f64, path: &str) {
+    let (mut w, mut s) = (World::new(body, genome, Cond { seed: 0xF1, support }), String::new());
+    for _ in 0..600 { w.step(TASKS[0], None); s += &w.d.qpos().iter().map(|x| format!("{x:.5}")).collect::<Vec<_>>().join(" "); s.push('\n'); }
+    std::fs::write(path, s).unwrap();
+}
+/// A: 180 s, 5 s'de bir 0,3 m/s'ye kadar rastgele yönde itme. B: 3-4. saniyede tek 0,6 m/s itme, sonraki 5 s.
+fn long(body: &Arc<Body>, genome: &[i16]) {
+    let a: Vec<(f64, f64)> = (0..32u64).into_par_iter().map(|k| {
+        let mut r = Rng::of(0xA180, k, 0);
+        let mut w = World::new(body, genome, Cond { seed: mix(0xA181 ^ k), support: 0.0 });
+        w.pushes.clear();
+        let v = w.d.qvel_mut();
+        (v[0], v[1]) = (r.range(-0.3, 0.3), r.range(-0.3, 0.3));
+        for n in 0..180 * 60 {
+            if n % 300 == 299 { let (t, m) = (r.range(0.0, std::f64::consts::TAU), r.range(0.0, 0.3)); w.poke([m * t.cos(), m * t.sin(), 0.0]); }
+            w.step(TASKS[0], None);
+            if !w.alive { break; }
+        }
+        (w.t, w.d.qpos()[0] / w.t)
+    }).collect();
+    let up = a.iter().filter(|x| x.0 > 179.9).count();
+    println!("A (180 s, itmeli): {up}/32 ayakta (%{:.0}), ortalama süre {:.0} s, ortalama hız {:.2} m/s", up as f64 / 0.32, a.iter().map(|x| x.0).sum::<f64>() / 32.0, a.iter().map(|x| x.1).sum::<f64>() / 32.0);
+    let b: Vec<bool> = (0..64u64).into_par_iter().map(|k| {
+        let mut r = Rng::of(0xB06, k, 0);
+        let mut w = World::new(body, genome, Cond { seed: mix(0xB061 ^ k), support: 0.0 });
+        w.pushes.clear();
+        let (at, t) = ((r.range(3.0, 4.0) * 60.0) as usize, r.range(0.0, std::f64::consts::TAU));
+        for n in 0..at + 300 { if n == at { w.poke([0.6 * t.cos(), 0.6 * t.sin(), 0.0]); } w.step(TASKS[0], None); }
+        w.alive
+    }).collect();
+    println!("B (tek 0,6 m/s itme): {}/64 beş saniye sonra ayakta", b.iter().filter(|x| **x).count());
 }
 
 fn measure(body: &Arc<Body>) {

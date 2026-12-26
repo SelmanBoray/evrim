@@ -47,7 +47,7 @@ pub fn focus(sim: Res<Sim>, mut ui: ResMut<Ui>, time: Res<Time>, mut wait: Local
         Some(i) if i < c.creatures.len() => i,
         _ => {
             let best = (0..c.creatures.len()).max_by(|&a, &b| { let k = |i: usize| c.creatures[i].value + if c.creatures[i].alive { 1e4 } else { 0.0 }; k(a).total_cmp(&k(b)) }).unwrap_or(0);
-            match ui.focus { Some(f) if f < c.creatures.len() && (*wait > 0.0 || (c.creatures[f].alive && c.creatures[best].value - c.creatures[f].value < 0.35)) => f, _ => { *wait = 1.0; best } }
+            match ui.focus { Some(f) if f < c.creatures.len() && (*wait > 0.0 || (c.creatures[f].alive && c.creatures[best].value - c.creatures[f].value < 1.0)) => f, _ => { *wait = 1.0; best } }
         }
     };
     if ui.focus != Some(want) || c.focus.as_ref().is_some_and(|f| f.creature != want) {

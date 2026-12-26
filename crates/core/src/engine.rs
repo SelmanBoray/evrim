@@ -254,7 +254,7 @@ impl Core {
             Some((mut p, was)) => { if was == tag { kept = p.generation; } else { self.pool.install(|| save::remeasure(&mut p, &body, task)); } p }
             None => {
                 let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-                Population::new(&body.layout, mix(seed), Tuning::default(), 1.0)
+                Population::new(&body.layout, mix(seed), Tuning::default(), 0.0)
             }
         };
         pop.progress.notes.extend(note);

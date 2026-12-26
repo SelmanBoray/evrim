@@ -73,7 +73,7 @@ impl Builder {
             key: key.into(), title: title.into(), blurb: blurb.into(), parts: self.parts, joints: self.joints,
             contacts: contacts.iter().map(|s| s.to_string()).collect(),
             skills: vec![skill("yuru", "Yürüme", "Belirlenen sürede en uzağa git.", "m")],
-            inputs, neurons: start - inputs, groups, tick_ms: TICK * 1000.0,
+            inputs, neurons: start - inputs, groups, tick_ms: TICK * 1000.0, pool: 1,
         };
         Plan { info, off: self.off, rel: self.rel, swing: self.swing, freq, speed, points }
     }
