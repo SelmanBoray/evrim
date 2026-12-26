@@ -7,20 +7,30 @@ import warnings
 import numpy as np
 import pygame
 
-from . import hud
+from . import brain, hud
 from .bodies import ORDER, PLANS
-from .genetics import POP, Population, peek
+from .chip_die import Die
+from .chip_raster import Raster
+from .chip_tape import SpikeTape
+from .genetics import POP, Population, peek, set_aside
 from .hud import DIM, GOLD, MINT
 from .render import (Backdrop, Camera, CreaturePainter, GroundPainter, Particles, Trail,
                      hsv, spaced, text)
 from .sim import EPISODE, Terrain, World, brain_layout, input_groups
 from .ui import H, S, W, px
 
-SAVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kayitlar")
+# "snn" alt klasörü: spike beyinlerin kayıtları. Üst klasördeki eski kayıtlara dokunulmaz.
+SAVE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kayitlar", "snn")
 SPEEDS = [1, 2, 4, 8, 0]          # 0 = sınırsız
+SLOW = 0.25                       # ağır çekim: spike'lar tek tek görülür
 MILESTONES = [5, 10, 20, 30, 50, 75, 100, 150, 200]
-PANEL_X = W - px(392)
-PANEL_W = px(372)
+PANEL_X = W - px(440)
+PANEL_W = px(424)
+GRAPH_Y, GRAPH_H = px(16), px(165)
+DIE_Y, DIE_H = px(188), px(386)
+TOP_Y, TOP_H = px(581), px(184)
+CHRON_Y, CHRON_H = px(772), px(111)
+FLOW = (px(16), px(628), PANEL_X - px(26), px(242))     # spike akışı kartı
 
 
 def save_path(key):
@@ -38,22 +48,33 @@ class Session:
         self.mode = "watch"
         self.lethal = any(p.lethal for p in self.plan.parts)
         self.pop = None
-        if not fresh and os.path.exists(save_path(key)):
+        self.locked, old = False, None          # old: kenara ayrılan kaydın yeni adı
+        if os.path.exists(save_path(key)) and (not fresh or not peek(self.layout, save_path(key))):
             try:
                 self.pop = Population.load(self.layout, save_path(key))
                 self.chron.add(self.pop.gen, f"Kayıttan devam ediliyor: nesil {self.pop.gen}.", MINT)
                 for h in self.pop.history:      # kronik dönüm noktalarını tekrar tetiklemesin
                     self._mark_seen(h)
-            except Exception as e:      # bozuk/uyumsuz kayıt: sıfırdan
+            except Exception as e:      # bozuk ya da başka kurallı kayıt: saklanır, sıfırdan başlanır
                 print("kayıt yüklenemedi:", e)
+                try:
+                    old = os.path.basename(set_aside(save_path(key)))
+                except OSError as e:    # taşınamadı: üstüne yazmaktansa bu oturum kaydedilmez
+                    print("eski kayıt taşınamadı, bu oturum kaydedilmeyecek:", e)
+                    self.locked = True
         if self.pop is None:
             self.pop = Population(self.layout)
             self.chron.add(1, f"{POP} rastgele beyin doğdu. Hiçbiri yürümeyi bilmiyor.", MINT)
 
         self.painter = CreaturePainter(self.plan)
-        self.brainview = hud.BrainView(PANEL_W, px(270), self.plan, input_groups(self.plan))
-        self.graph = hud.Graph(PANEL_W, px(180))
+        self.die = self.raster = None           # ilk dünya kurulunca (nöron sayısı ondan gelir)
+        self.graph = hud.Graph(PANEL_W, GRAPH_H)
         self.banners = hud.Banners()
+        if self.locked:
+            self.banners.push("BU OTURUM KAYDEDİLMEYECEK", "eski kayıt taşınamadı, üstüne yazılmıyor", GOLD, 6.0)
+        if old:
+            self.chron.add(1, f"Eski kayıt ayrıldı: {old}", GOLD)
+            self.banners.push("ESKİ KAYIT SAKLANDI", f"kuralları farklı ya da okunamıyor  ·  {old}", GOLD, 6.0)
         self.parts = Particles()
         self.trail = Trail()
         self.cam = Camera(W, H)
@@ -62,6 +83,7 @@ class Session:
 
         self.speed_i = 0
         self.paused = False
+        self.slow, self.owed = False, 0.0       # ağır çekim ve birikmiş adım payı
         self.rough = bool(self.pop.best_ever and self.pop.best_ever.get("rough"))
         self.free_cam = False
         self.drag = None
@@ -79,8 +101,13 @@ class Session:
         self.start_watch()
 
     # ── görünüm dünyası ──
-    def set_view(self, world, hues, names, label):
+    def set_view(self, world, hues, names, label, tape=None):
         self.view, self.vhues, self.vnames, self.vlabel = world, list(hues), list(names), label
+        self.tape = tape or SpikeTape(world)
+        if self.die is None:
+            groups = input_groups(self.plan)
+            self.die = Die(PANEL_W, DIE_H, self.plan, world, groups, brain.TICK_MS)
+            self.raster = Raster(FLOW[2], FLOW[3], self.plan, world, groups, brain.TICK_MS)
         self.selected, self.hero = None, None
         self.trail.clear()
 
@@ -104,27 +131,28 @@ class Session:
             self.banners.push("HENÜZ ŞAMPİYON YOK", "önce bir nesil tamamlanmalı", DIM, 1.6)
             return
         w = World(self.plan, be["genome"][None, :], Terrain(be.get("rough", False), be["gen"]), events=True)
-        self.replay = (self.view, self.vhues, self.vnames, self.vlabel)
+        self.replay = (self.view, self.vhues, self.vnames, self.vlabel, self.tape)
         self.set_view(w, [be["hue"]], [be["name"]],
                       f"ŞAMPİYON · {be['name']} · nesil {be['gen']} · {be['fit']:.1f} m")
         self.replay_end = 0.0
 
     def stop_replay(self):
         if self.replay:
-            v, h, n, l = self.replay
-            self.replay = None
-            self.set_view(v, h, n, l)
+            before, self.replay = self.replay, None
+            self.set_view(*before)
             if self.mode == "turbo":
                 self.start_showcase()
 
     # ── nesil bitişi ──
-    def finish_generation(self, dist, alive):
+    def finish_generation(self, result):
+        dist, alive, price, rate = result.T
+        alive = alive > 0.5
         pop = self.pop
         prev = pop.best_ever["fit"] if pop.best_ever else -1e9
         top = np.argsort(-dist)[:6]
         self.snapshot = {"genomes": pop.genomes[top].copy(), "hues": [pop.hue(i) for i in top],
                          "names": [pop.name(i) for i in top], "gen": pop.gen, "rough": self.world_rough}
-        pop.evolve(dist, alive)
+        pop.evolve(dist, alive, price, rate)
         h = pop.history[-1]
         h["rough"] = self.world_rough
         if pop.best_ever["gen"] == h["gen"]:
@@ -178,10 +206,14 @@ class Session:
             self.parts.spawn(x + (k - 2.5) * 0.4, y, 30, col, speed=4.5, up=0, life=1.6, size=3.5)
 
     def save(self):
+        if self.locked:
+            return False
         try:
             self.pop.save(save_path(self.key))
         except Exception as e:
             print("kaydedilemedi:", e)
+            return False
+        return True
 
     # ── mod geçişleri ──
     def toggle_turbo(self):
@@ -207,11 +239,13 @@ class Session:
             elif k == pygame.K_TAB:
                 self.toggle_turbo()
             elif pygame.K_1 <= k <= pygame.K_5:
-                self.speed_i = k - pygame.K_1
+                self.speed_i, self.slow = k - pygame.K_1, False
             elif k in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
                 self.speed_i = min(len(SPEEDS) - 1, self.speed_i + 1)
             elif k in (pygame.K_MINUS, pygame.K_KP_MINUS):
                 self.speed_i = max(0, self.speed_i - 1)
+            elif k == pygame.K_y:
+                self.slow = not self.slow
             elif k == pygame.K_t:
                 self.rough = not self.rough
                 self.chron.add(self.pop.gen, f"Arazi {'engebeli' if self.rough else 'düz'} olacak "
@@ -223,12 +257,14 @@ class Session:
             elif k == pygame.K_h:
                 self.show_help = not self.show_help
             elif k == pygame.K_s:
-                self.save()
-                self.banners.push("KAYDEDİLDİ", os.path.relpath(save_path(self.key)), MINT, 1.4)
+                if self.save():
+                    self.banners.push("KAYDEDİLDİ", os.path.relpath(save_path(self.key)), MINT, 1.4)
+                else:
+                    self.banners.push("KAYDEDİLEMEDİ", "ayrıntı konsolda", GOLD, 2.4)
         elif e.type == pygame.MOUSEWHEEL:
             self.cam.ppm = float(np.clip(self.cam.ppm * (1.12 ** e.y), 25 * S, 320 * S))
         elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
-            if e.pos[0] < PANEL_X:
+            if e.pos[0] < PANEL_X and not pygame.Rect(FLOW).collidepoint(e.pos):
                 self.drag = (e.pos, self.cam.x, self.cam.y, False)
         elif e.type == pygame.MOUSEMOTION and self.drag:
             (sx, sy), cx, cy, moved = self.drag
@@ -267,10 +303,17 @@ class Session:
         if w is None:
             return
         sp = SPEEDS[self.speed_i]
+        if self.slow:
+            self.owed += SLOW
+            if self.owed < 1:
+                self.parts.update(dt * SLOW)
+                return
+            self.owed, sp = 0.0, 1
         t0 = time.perf_counter()
         steps = 0
         while not w.done:
             w.step()
+            self.tape.record(w)         # kare başına değil adım başına: hiçbir spike atlanmaz
             steps += 1
             if sp and steps >= sp:
                 break
@@ -285,7 +328,7 @@ class Session:
                 if self.replay_end > 2.0:
                     self.stop_replay()
             elif self.mode == "watch" and w is self.world:
-                self.finish_generation(w.dist.copy(), w.alive.copy())
+                self.finish_generation(w.result())
                 self.start_watch()
             elif self.mode == "turbo":
                 self.start_showcase()
@@ -300,7 +343,7 @@ class Session:
             r = self.batch.result()
             self.batch = None
             first = self.snapshot is None
-            self.finish_generation(r[:, 0], r[:, 1] > 0.5)
+            self.finish_generation(r)
             if self.want_watch:
                 self.mode = "watch"
                 self.want_watch = False
@@ -388,7 +431,7 @@ class Session:
             self.painter.draw(screen, w, c, cam, self.vhues[c], "ghost" if alive[c] else "dead")
         self.painter.draw(screen, w, focus, cam, self.vhues[focus], "hero" if alive[focus] else "dead")
         if alive[focus]:
-            self.painter.effort_glow(screen, w, focus, cam)
+            self.painter.effort_glow(screen, w, focus, cam, self.die.joint_flash(self.tape, focus))
 
         # isim etiketi
         top_y = min(cam.to(*b.position)[1] for b in w.bodies[focus])
@@ -451,6 +494,8 @@ class Session:
             hud.progress_bar(screen, px(28), px(222), px(290), frac)
             screen.blit(text(f"{w.t:4.1f} / {EPISODE:.0f} s" if w else "", 12, DIM), (px(28), px(232)))
         y = px(258)
+        speed = f"×{SLOW:g} ağır çekim" if self.slow else \
+            f"×{SPEEDS[self.speed_i]}" if SPEEDS[self.speed_i] else "SINIRSIZ"
         if self.mode == "turbo":
             col = (255, 120, 200)
             wpx = hud.pill(screen, px(26), y, f"TURBO  ·  {self.gen_rate:.1f} nesil/sn", col)
@@ -459,42 +504,43 @@ class Session:
             if self.want_watch:
                 screen.blit(text("izlemeye geçiliyor: nesil bitiriliyor…", 12, col), (px(28), y + px(30)))
         else:
-            sp = SPEEDS[self.speed_i]
-            hud.pill(screen, px(26), y, f"İZLE  ·  {'×' + str(sp) if sp else 'SINIRSIZ'}", (120, 200, 255))
+            hud.pill(screen, px(26), y, f"İZLE  ·  {speed}", (120, 200, 255))
         if self.paused:
             hud.pill(screen, px(26), y + px(34), "DURAKLATILDI", GOLD)
-        if w is not None:
-            alive = int(w.alive.sum())
-            info = f"{self.vlabel}"
-            screen.blit(text(info, 12, (150, 160, 195)), (px(28), y + px(62)))
-            if self.lethal:
-                screen.blit(text(f"ayakta: {alive}/{w.P}   ·   arazi: {'engebeli' if w.terrain.rough else 'düz'}",
-                                 12, (150, 160, 195)), (px(28), y + px(80)))
-            else:
-                screen.blit(text(f"arazi: {'engebeli' if w.terrain.rough else 'düz'}", 12, (150, 160, 195)),
-                            (px(28), y + px(80)))
         be = pop.best_ever
+        info = []                       # (yükseklik, yazı); arkasına zemin: önünden sürü geçerken de okunur
+        if w is not None:
+            ground = f"arazi: {'engebeli' if w.terrain.rough else 'düz'}"
+            if self.lethal:
+                ground = f"ayakta: {int(w.alive.sum())}/{w.P}   ·   {ground}"
+            info += [(62, text(self.vlabel, 12, (165, 175, 208))), (80, text(ground, 12, (165, 175, 208)))]
         if be:
-            screen.blit(text(f"rekor  {be['fit']:.1f} m", 15, GOLD, True), (px(28), y + px(104)))
-            screen.blit(text(f"{be['name']} · nesil {be['gen']}", 12, (200, 180, 120)), (px(28), y + px(126)))
+            info += [(102, text(f"rekor  {be['fit']:.1f} m", 15, GOLD, True)),
+                     (125, text(f"{be['name']} · nesil {be['gen']}", 12, (210, 190, 130)))]
+        if info:
+            hud.card(screen, (px(16), y + px(54), max(t.get_width() for _, t in info) + px(26),
+                              px(info[-1][0] - 54 + 26)), None, self.plan.accent, 170)
+            for dy, t in info:
+                screen.blit(t, (px(28), y + px(dy)))
 
-        # ── sağ panel ──
+        # ── sağ panel ve spike akışı ──
         x = PANEL_X
-        self.graph.draw(screen, x, px(16), pop.history, be["fit"] if be else None)
+        self.graph.draw(screen, x, GRAPH_Y, pop.history, be["fit"] if be else None)
         if w is not None:
             focus = self.selected if self.selected is not None else self.hero
             if focus is not None:
-                self.brainview.draw(screen, x, px(206), w, focus, self.vnames[focus], self.vhues[focus])
-            ranks = np.argsort(-w.dist)[:6]
+                name, hue = self.vnames[focus], self.vhues[focus]
+                self.die.draw(screen, x, DIE_Y, w, self.tape, focus, name, hue)
+                self.raster.draw(screen, FLOW[0], FLOW[1], self.tape, focus, name, hue)
+            ranks = np.argsort(-w.dist)[:5]
             rows = [(self.vnames[c], self.vhues[c], float(w.dist[c]), bool(w.alive[c])) for c in ranks]
-            hud.leaderboard(screen, x, px(486), PANEL_W, px(200), rows)
-        self.chron.draw(screen, x, px(696), PANEL_W, px(188))
+            hud.leaderboard(screen, x, TOP_Y, PANEL_W, TOP_H, rows, pop)
+        self.chron.draw(screen, x, CHRON_Y, PANEL_W, CHRON_H)
 
         # ── alt ──
-        hud.lineage_bar(screen, px(26), H - px(96), PANEL_X - px(50), pop)
-        hint = ("SPACE duraklat   TAB turbo   1–5 hız   T arazi   R şampiyon   tık: seç   "
+        hint = ("SPACE duraklat   TAB turbo   1–5 hız   Y ağır çekim   T arazi   R şampiyon   tık: seç   "
                 "sürükle: kamera   C: takip   tekerlek: yakınlaş   H yardım   ESC menü")
-        screen.blit(text(hint, 12, (100, 110, 145)), (px(26), H - px(26)))
+        screen.blit(text(hint, 12, (125, 135, 170)), (px(26), H - px(25)))
         self.banners.draw(screen, dt, PANEL_X / 2 + px(60), px(26))
         if self.show_help:
             self.draw_help(screen)
@@ -502,19 +548,27 @@ class Session:
     def draw_help(self, screen):
         lines = [
             ("Nasıl çalışır?", None),
-            ("Her yaratığın beyni küçük bir sinir ağıdır: eklem açıları, hızlar, gövde eğimi,", 0),
-            ("ayak temasları ve bir iç ritim girer; her eklem için hedef açı çıkar.", 0),
-            ("Kaslar gerçek fizikte tork sınırıyla çalışır. Gövdesi yere değen ya da çöken düşer.", 0),
-            ("Her neslin sonunda en uzağa gidenler seçilir (turnuva), beyinleri çaprazlanır,", 0),
-            ("küçük mutasyonlar eklenir. Kimse onlara yürümeyi öğretmez.", 0),
+            ("Her yaratığın beyni bir spike sinir ağıdır (SNN) ve nöromorfik çip kurallarıyla koşar:", 0),
+            ("nöronlar zar potansiyeli biriktirir, eşiği aşınca tek bitlik bir spike yollar ve sıfırlanır.", 0),
+            ("Ağırlıklar tam sayıdır. Duyular spike'a çevrilir, motor spike'ları eklem hedefini belirler.", 0),
+            ("Her neslin sonunda ebeveynler puana göre seçilir: gidilen mesafe eksi küçük bir spike bedeli.", 0),
+            ("Beyinleri çaprazlanır, küçük mutasyonlar eklenir. Rekor ise bedelsiz mesafedir.", 0),
             ("", 0),
-            ("Renkler aileleri gösterir; çocuk, güçlü ebeveyninin soyadını taşır.", 0),
-            ("Eklemlerdeki ışık kasın ne kadar zorlandığını gösterir (mavi → kırmızı).", 0),
-            ("Altın bayrak tüm zamanların rekorudur.", 0),
+            ("Ekranı okumak", None),
+            ("ÇİP: hücrenin dolgusu eşiğe ne kadar yaklaştığı, parlaması ateşlemesidir. Tellerde ilerleyen", 0),
+            ("ışıklar gerçek spike'lardır, görünsün diye yavaşlatıldı. Turuncu uyarır, mavi baskılar.", 0),
+            ("Enerji bir tahmindir: sızıntı ile giriş/çıkış hesaba katılmaz.", 0),
+            ("Ortadaki halka ritim üretecidir: tempo nöronu ateşledikçe sıra bir sonraki hücreye geçer.", 0),
+            ("SPIKE AKIŞI: her satır bir nöron, her çizgi bir spike. Altındaki şeritler ayağın yerde", 0),
+            ("olduğu anlar. Y ile ağır çekime geçip spike'ları tek tek izleyebilirsin.", 0),
+            ("ADIM KİLİDİ: noktanın yönü nöronun adımın hangi anında ateşlediği, merkezden uzaklığı bu", 0),
+            ("ana ne kadar sadık olduğudur. Dıştaki parlak yay ayağın yerde olduğu bölümdür.", 0),
+            ("Yaratıkta: eklem ışığı kasın zorlanması (maviden kırmızıya), halka motor spike sıklığı.", 0),
+            ("Renkler aileleri gösterir. Altın bayrak tüm zamanların rekorudur.", 0),
         ]
-        w_, h_ = px(700), px(40 + 26 * len(lines))
-        x, y = PANEL_X / 2 - w_ / 2 + px(40), H / 2 - h_ / 2
-        hud.card(screen, (x, y, w_, h_), "YARDIM", MINT, 240)
+        w_, h_ = px(730), px(40 + 26 * len(lines))
+        x, y = PANEL_X / 2 - w_ / 2 + px(40), px(96)
+        hud.card(screen, (x, y, w_, h_), "YARDIM", MINT, 245)
         yy = y + px(36)
         for s, k in lines:
             screen.blit(text(s, 16 if k is None else 14, (240, 240, 250) if k is None else (200, 205, 225),
@@ -527,13 +581,14 @@ class Menu:
     def __init__(self, app):
         self.app = app
         self.cam = Camera(W, H)
+        self.cam.ay = H * 0.70
         self.cards = []
         cw, ch, gap = px(270), px(360), px(22)
         x0 = (W - (5 * cw + 4 * gap)) / 2
         for i, key in enumerate(ORDER):
             plan = PLANS[key]
             L = brain_layout(plan)
-            w = World(plan, np.zeros((1, L.size)))
+            w = World(plan, L.random(1, np.random.default_rng(0)))      # yalnız duruş çizilir
             xs = [v for p in plan.parts for v in (p.a[0] - p.r, p.b[0] + p.r)]
             ys = [v for p in plan.parts for v in (p.a[1] + p.r, p.b[1] + p.r)]
             ys += [e[0][1] + e[1] for p in plan.parts for e in p.extras]
@@ -547,7 +602,32 @@ class Menu:
 
     def refresh(self):
         for c in self.cards:
-            c["save"] = peek(save_path(c["key"]))
+            c["save"] = peek(c["L"], save_path(c["key"]))
+            c["stale"] = c["save"] is None and os.path.exists(save_path(c["key"]))
+            c["live"] = None
+
+    def _live(self, c):
+        """Üzerine gelinen kartın kayıtlı şampiyonu: gerçek beyniyle yürür, spike'ları altta akar."""
+        if c["live"] is None:
+            try:
+                be = Population.load(c["L"], save_path(c["key"])).best_ever
+                w = World(c["plan"], be["genome"][None, :], Terrain(be.get("rough", False), be["gen"]))
+                c["live"] = {"be": be, "world": w, "tape": SpikeTape(w), "x0": w.torso[0].position.x}
+            except Exception as e:      # kayıt okunamadı: kart duran hâliyle kalır
+                print("şampiyon gösterilemedi:", e)
+                c["live"] = {}
+        lv = c["live"]
+        if not lv:
+            return None
+        if lv["world"].done:
+            w = World(c["plan"], lv["be"]["genome"][None, :], lv["world"].terrain)
+            lv.update(world=w, tape=SpikeTape(w))
+        lv["world"].step()
+        lv["tape"].record(lv["world"])
+        if c.get("raster") is None:
+            c["raster"] = Raster(W - 2 * int(self.cards[0]["rect"].x), px(206), c["plan"], lv["world"],
+                                 input_groups(c["plan"]), brain.TICK_MS)
+        return lv
 
     def handle(self, e):
         if e.type == pygame.MOUSEBUTTONDOWN and e.button in (1, 3):
@@ -570,7 +650,7 @@ class Menu:
         screen.blit(title, (W / 2 - title.get_width() / 2, px(70)))
         sub = text("Yürümeyi kendi kendine öğrenen yaratıklar", 22, (210, 215, 240))
         screen.blit(sub, (W / 2 - sub.get_width() / 2, px(190)))
-        sub2 = text("genetik algoritma  ·  sinir ağı beyin  ·  gerçek 2B fizik", 15, (140, 150, 190))
+        sub2 = text("beyinleri spike sinir ağı, kuralları nöromorfik çip", 15, (140, 150, 190))
         screen.blit(sub2, (W / 2 - sub2.get_width() / 2, px(226)))
 
         mouse = pygame.mouse.get_pos()
@@ -592,23 +672,33 @@ class Menu:
             glow = pygame.Surface((rr.w - px(30), px(8)), pygame.SRCALPHA)
             pygame.draw.ellipse(glow, (*acc, 70), glow.get_rect())
             screen.blit(glow, (rr.x + px(15), rr.y + px(188)))
-            c["painter"].draw(screen, c["world"], 0, cam, _hue_of(acc), "hero")
+            lv = self._live(c) if hov and c["save"] else None
+            if lv:
+                cam.ppm *= 0.86             # koşarken doğrulan gövde karttan taşmasın
+                cam.x += lv["world"].torso[0].position.x - lv["x0"]
+                cam.y = float(lv["world"].terrain.y(cam.x))
+                c["painter"].draw(screen, lv["world"], 0, cam, lv["be"]["hue"], "hero")
+                c["raster"].draw(screen, self.cards[0]["rect"].x, px(666), lv["tape"], 0,
+                                 f"{lv['be']['name']} · {lv['world'].dist[0]:.1f} m", lv["be"]["hue"])
+            else:
+                c["painter"].draw(screen, c["world"], 0, cam, _hue_of(acc), "hero")
             screen.blit(text(f"{i + 1}", 13, (110, 120, 160), True), (rr.x + px(16), rr.y + px(14)))
             nm = text(c["plan"].title, 24, (245, 247, 255), True)
             screen.blit(nm, (rr.centerx - nm.get_width() / 2, rr.y + px(214)))
             _wrap(screen, c["plan"].blurb, rr.x + px(20), rr.y + px(252), rr.w - px(40), 13, (170, 178, 210))
             pl = c["plan"]
             mass = sum(p.mass + sum(e[2] for e in p.extras) for p in pl.parts)
-            st = text(f"{len(pl.joints)} eklem · {mass:.0f} kg · {c['L'].size} gen", 12, (130, 140, 175))
+            st = text(f"{len(pl.joints)} eklem · {mass:.0f} kg · {c['world'].brains.chip_usage()['neurons']} nöron", 12, (130, 140, 175))
             screen.blit(st, (rr.centerx - st.get_width() / 2, rr.y + px(296)))
             sv = c["save"]
-            lab = f"devam: nesil {sv['gen']} · rekor {sv['record']:.1f} m" if sv else "yeni başla"
+            lab = f"devam: nesil {sv['gen']} · rekor {sv['record']:.1f} m" if sv else \
+                "eski kayıt saklanır · yeni başla" if c["stale"] else "yeni başla"
             t2 = text(lab, 12, acc if sv else (150, 160, 190), True)
             screen.blit(t2, (rr.centerx - t2.get_width() / 2, rr.y + px(324)))
 
         hint = text("sol tık / 1–5: başla veya devam et     ·     sağ tık: sıfırdan başla     ·     "
-                    "F11: tam ekran", 13, (120, 130, 170))
-        screen.blit(hint, (W / 2 - hint.get_width() / 2, H - px(60)))
+                    "üzerine gel: şampiyonu izle     ·     F11: tam ekran", 13, (135, 145, 185))
+        screen.blit(hint, (W / 2 - hint.get_width() / 2, H - px(26)))
 
 
 def _hue_of(rgb):

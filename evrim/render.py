@@ -17,7 +17,7 @@ _TEXT = {}
 def font(size, bold=False):
     k = (size, bold)
     if k not in _FONTS:
-        f = pygame.font.SysFont("segoeui,segoeuisemibold,arial", px(size), bold=bold)
+        f = pygame.font.SysFont("notosans,segoeui,segoeuisemibold,arial", px(size), bold=bold)
         _FONTS[k] = f
     return _FONTS[k]
 
@@ -82,7 +82,7 @@ class Camera:
         self.W, self.H = W, H
         self.x, self.y = 0.0, 0.6
         self.ppm = 105.0 * S
-        self.ax, self.ay = W * 0.36, H * 0.70
+        self.ax, self.ay = W * 0.36, H * 0.58      # altta spike akışına yer kalır
 
     def follow(self, x, y, dt, k=3.0):
         a = 1 - math.exp(-k * dt)
@@ -428,8 +428,13 @@ class CreaturePainter:
             pts.append(cam.to(x + ca * lx - sa * ly, y + sa * lx + ca * ly))
         return pts
 
-    def effort_glow(self, screen, world, c, cam):
-        for (sx, sy), e in zip(self.joint_points(world, c, cam), np.abs(world.effort[c])):
+    def effort_glow(self, screen, world, c, cam, fired=None):
+        """Eklem ışığı kas zorlanması; `fired` (eklem, 0–1): motor spike sıklığı, halkanın çapı ve parlaklığı."""
+        pts = self.joint_points(world, c, cam)
+        for (sx, sy), f in zip(pts, fired if fired is not None else ()):
+            if f > 0.05:
+                pygame.draw.circle(screen, lerp((120, 90, 60), (255, 225, 130), f), (sx, sy), px(7 + 13 * f), 2)
+        for (sx, sy), e in zip(pts, np.abs(world.effort[c])):
             e = float(min(1.0, e))
             lvl = int(e * 7)
             g = self.glows.get(lvl)
@@ -480,10 +485,13 @@ class Particles:
             self.p[k], self.v[k], self.life[k], self.maxlife[k], self.col[k], self.size[k])
 
     def draw(self, layer, cam):
-        for (x, y), lf, ml, c, s in zip(self.p, self.life, self.maxlife, self.col, self.size):
-            a = int(200 * lf / ml)
-            sx, sy = cam.to(x, y)
-            pygame.draw.circle(layer, (int(c[0]), int(c[1]), int(c[2]), a), (sx, sy), max(1.0, (s * lf / ml + 0.5) * S))
+        if not len(self.life):
+            return
+        k = self.life / self.maxlife
+        at = np.column_stack(cam.to(self.p[:, 0], self.p[:, 1])).tolist()
+        col = np.column_stack([self.col, 200 * k]).astype(int).tolist()
+        for c, p, r in zip(col, at, np.maximum(1.0, (self.size * k + 0.5) * S).tolist()):
+            pygame.draw.circle(layer, c, p, r)
 
 
 class Trail:

@@ -14,21 +14,39 @@ SUBSTEPS = 3
 EPISODE = 15.0          # saniye
 KP = 14.0               # servo kazancı (1/s)
 GRAVITY = -9.81
+# Atımın bedeli: yaşanan tiklerdeki ortalama atım sıklığının Hz'i başına metre. Düşünce geçen
+# sessiz süre ortalamaya girmez; yine de sonradan coşan bir beyin erken düşerse daha az öder.
+SPIKE_PRICE = 0.01
 
 GROUND, FOOT, LETHAL, LIMB = 1, 2, 3, 4
 
 
+def _twins(names):
+    """Uzak (…U) ve yakın (…Y) taraftaki eşlerin dizini; orta hattaki parça kendi eşidir."""
+    other = {"U": "Y", "Y": "U"}
+    return [names.index(n[:-1] + other[n[-1]]) if n[-1] in other and n[:-1] + other[n[-1]] in names else i
+            for i, n in enumerate(names)]
+
+
 def brain_layout(plan):
     nj = len(plan.joints)
-    ns = sum(p.sensor for p in plan.parts)
-    return Layout(2 * nj + 6 + ns + 2, nj)
+    tj = _twins([j.name for j in plan.joints])
+    ts = _twins([p.name for p in plan.parts if p.sensor])
+    # girdi sırası: açı+ açı- hız+ hız- gövde temas
+    twin = [k * nj + t for k in range(4) for t in tj]
+    twin += [4 * nj + k for k in range(10)] + [4 * nj + 10 + t for t in ts]
+    layout = Layout(len(twin), nj, twin, tj)
+    layout.plan, layout.rules = plan, None              # kural kimliği için: rules.rules_id
+    return layout
 
 
 def input_groups(plan):
-    """Beyin görselleştirmesi için girdi grupları: (etiket, adet)."""
+    """Beyin görselleştirmesi için girdi grupları: (etiket, adet).
+
+    Temas dışındaki her algının iki nöronu vardır: biri artı, biri eksi yön için."""
     nj = len(plan.joints)
-    return [("eklem açısı", nj), ("eklem hızı", nj), ("gövde", 6),
-            ("temas", sum(p.sensor for p in plan.parts)), ("ritim", 2)]
+    return [("eklem açısı", 2 * nj), ("eklem hızı", 2 * nj), ("gövde", 10),
+            ("temas", sum(p.sensor for p in plan.parts))]
 
 
 class Terrain:
@@ -61,7 +79,7 @@ class World:
         self.terrain = terrain or Terrain()
         self.layout = brain_layout(plan)
         self.brains = Brains(self.layout, np.atleast_2d(genomes))
-        self.P = P = self.brains.W1.shape[0]
+        self.P = P = self.brains.P
         self.t = 0.0
         self.events = [] if events else None
 
@@ -73,7 +91,7 @@ class World:
         self.jc = np.array([names.index(j.child) for j in plan.joints])
         self.lo = np.array([j.lo for j in plan.joints])
         self.hi = np.array([j.hi for j in plan.joints])
-        self.mid, self.half = (self.lo + self.hi) / 2, (self.hi - self.lo) / 2
+        self.reach = np.maximum(np.abs(self.lo), np.abs(self.hi))
         self.speed = np.array([j.speed for j in plan.joints])
         self.track = names.index(plan.track)
 
@@ -215,17 +233,13 @@ class World:
         pos = np.array([tuple(b.position) for b in self.torso])
         vel = np.array([tuple(b.velocity) for b in self.torso])
         height = pos[:, 1] - self.terrain.y(pos[:, 0]) - self.h0
-        phase = 2 * np.pi * self.brains.freq * self.t
-        x = np.concatenate([
-            np.clip((rel - self.mid) / self.half, -1.5, 1.5),
-            np.clip(relv * 0.1, -2, 2),
-            np.sin(ta)[:, None], np.cos(ta)[:, None],
-            np.clip(tav * 0.25, -2, 2)[:, None],
-            np.clip(vel * 0.3, -3, 3),
-            np.clip(height * 2.0, -3, 3)[:, None],
-            np.minimum(self.contacts[:, :self.ns], 1).astype(float),
-            np.sin(phase)[:, None], np.cos(phase)[:, None],
-        ], axis=1)
+        # Trigonometri yok: yalnız dört işlem ve kırpma, sonuç toplu işin boyuna bağlı olmasın.
+        signed = np.concatenate([rel / self.reach, relv * 0.1], axis=1)
+        trunk = np.stack([ta / 0.6, tav / 4.0, vel[:, 0] / 4.0, vel[:, 1] / 2.0, height / 0.4], axis=1)
+        nj = self.nj
+        x = np.concatenate([signed[:, :nj], -signed[:, :nj], signed[:, nj:], -signed[:, nj:],
+                            trunk, -trunk, self.contacts[:, :self.ns]], axis=1)
+        x = np.clip(np.nan_to_num(x), 0.0, 1.0)
         self.last_rel = rel
         self.last_x = x
         return x
@@ -234,7 +248,7 @@ class World:
         if self.done:
             return
         x = self.sense()
-        out = self.brains(x)
+        out = self.brains(x, self.alive)
         # 0 çıktısı doğuş pozuna (göreli açı 0), ±1 eklem sınırlarına karşılık gelir
         target = np.where(out > 0, out * self.hi, -out * self.lo)
         want = np.clip(KP * (target - self.last_rel), -self.speed, self.speed)
@@ -266,9 +280,13 @@ class World:
         live = self.alive
         self.dist[live] = tx[live] - self.start_x[live]
 
+    def result(self):
+        """(P, 4): mesafe (m), hayatta mı, atım bedeli (m), ortalama atım sıklığı (Hz)."""
+        rate = self.brains.rate_hz
+        return np.stack([self.dist, self.alive.astype(float), SPIKE_PRICE * rate, rate], axis=1)
+
     def run(self):
-        """Bölümü sonuna kadar oynatır; (mesafe, hayatta_mı) döner."""
+        """Bölümü sonuna kadar oynatır; result() döner."""
         while not self.done:
             self.step()
-        return np.stack([self.dist, self.alive.astype(float)], axis=1)
-
+        return self.result()

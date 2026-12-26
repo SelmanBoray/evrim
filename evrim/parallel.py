@@ -39,4 +39,4 @@ class _Batch:
         return sum(f.done() for f in self.futs) / len(self.futs)
 
     def result(self):
-        return np.concatenate([f.result() for f in self.futs])   # (P, 2): mesafe, hayatta
+        return np.concatenate([f.result() for f in self.futs])   # (P, 4): World.result()
