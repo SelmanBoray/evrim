@@ -1,7 +1,7 @@
 //! Kayıt: tek dosya, sonunda SHA-256 özeti. Başında kuralların kimliği durur; kimliği tutmayan ya da
 //! bozuk kayıt silinmez, üstüne yazılmaz, `-eski-N` adıyla kenara alınır. Aynı kaydı tek süreç yazar (`Slot`).
 use crate::body::Body;
-use crate::evolve::{Best, FINAL, Family, Population, Tuning, exam};
+use crate::evolve::{Best, FINAL, Family, POP, Population, Tuning, exam};
 use crate::rng::Rng;
 use crate::world::{Cond, Task, World};
 use evrim_kontrat::{Champion, GenStats, Progress};
@@ -10,6 +10,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+use std::time::Instant;
 
 const MAGIC: &[u8; 8] = b"EVRIM3D2";
 fn sha(parts: &[&[u8]]) -> [u8; 32] { let mut h = Sha256::new(); for p in parts { h.update((p.len() as u64).to_le_bytes()); h.update(p); } h.finalize().into() }
@@ -59,20 +60,23 @@ pub fn remeasure(pop: &mut Population, body: &Arc<Body>, task: &dyn Task) {
 
 /// Bir kaydın sahipliği. Yaşadığı sürece aynı kaydı başka pencere açamaz; süreç nasıl biterse bitsin kilidi
 /// işletim sistemi bırakır. Yazma ve kenara alma yalnız sahibinden geçer, birbirinin arasına giremez.
-pub struct Slot { path: PathBuf, _lock: File }
+pub struct Slot { path: PathBuf, _lock: File, /** dosya sistemi kilit tanımıyorsa açılış anı: başka bir pencere aynı kaydı yazabilir, oyuncuya söylenir */ pub unlocked: Option<Instant> }
 impl Slot {
     /// `ErrorKind::WouldBlock`: kayıt başka bir pencerede açık.
     pub fn open(p: &Path) -> io::Result<Slot> {
         std::fs::create_dir_all(p.parent().unwrap())?;
         let lock = OpenOptions::new().create(true).truncate(false).write(true).open(p.with_extension("kilit"))?;
-        match lock.try_lock() {
+        #[cfg(test)] let tried = if p.ends_with("kilitsiz-yuru.evrim") { Err(TryLockError::Error(ErrorKind::Unsupported.into())) } else { lock.try_lock() };
+        #[cfg(not(test))] let tried = lock.try_lock();
+        let mut unlocked = None;
+        match tried {
             Ok(()) => sweep(p),
             Err(TryLockError::WouldBlock) => return Err(io::Error::new(ErrorKind::WouldBlock, "bu koşu başka bir EVRİM penceresinde açık")),
-            // kilit tanımayan dosya sistemi (kimi ağ diskleri; 37: ENOLCK): tek pencere varsayılır
-            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported || cfg!(target_os = "linux") && e.raw_os_error() == Some(37) => {}
+            // kilit tanımayan dosya sistemi (kimi ağ diskleri; 37: ENOLCK): oyun yine oynanır, sahiplik güvencesi yoktur
+            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported || cfg!(target_os = "linux") && e.raw_os_error() == Some(37) => unlocked = Some(Instant::now()),
             Err(TryLockError::Error(e)) => return Err(e),
         }
-        Ok(Slot { path: p.into(), _lock: lock })
+        Ok(Slot { path: p.into(), _lock: lock, unlocked })
     }
     /// Kaydı silmeden boş bir ada taşır. Ad önce boş bir dosyayla ayrılır; hiçbir kaydın üstüne yazılmaz.
     pub fn set_aside(&self) -> io::Result<PathBuf> {
@@ -83,10 +87,11 @@ impl Slot {
             let q = self.path.with_file_name(format!("{stem}-eski-{k}.evrim"));
             match OpenOptions::new().write(true).create_new(true).open(&q) { Ok(_) => break q, Err(e) if e.kind() == ErrorKind::AlreadyExists => {} Err(e) => return Err(e) }
         };
-        if let Err(e) = replace(&self.path, &to) { let _ = std::fs::remove_file(&to); return Err(e); }
+        if let Err(e) = rename(&self.path, &to) { let _ = std::fs::remove_file(&to); return Err(e); }
+        let _ = sync_dir(&to);                                   // kayıt iki addan birinde durur; bu klasöre sıradaki yazma sorunu bildirir
         Ok(to)
     }
-    /// Dönünce kayıt diskte kalıcıdır; hata olursa eski kayıt olduğu gibi durur.
+    /// Dönünce kayıt diskte kalıcıdır. Hata olursa diskte ya eski kayıt ya da kalıcılığı doğrulanamamış yenisi vardır, ikisi de bütündür.
     pub fn write(&self, id: &[u8; 32], exam: u64, pop: &Population) -> io::Result<()> {
         static N: AtomicU64 = AtomicU64::new(0);
         let data = encode(id, exam, pop);
@@ -96,9 +101,9 @@ impl Slot {
         };
         let done = f.write_all(&data).and_then(|_| f.sync_all());
         drop(f);
-        let done = done.and_then(|_| replace(&tmp, &self.path));
+        let done = done.and_then(|_| rename(&tmp, &self.path));
         if done.is_err() { let _ = std::fs::remove_file(&tmp); }
-        done
+        done.and_then(|_| sync_dir(&self.path))
     }
 }
 /// Çöken bir sürecin yarım bıraktığı ara dosyalar.
@@ -108,16 +113,26 @@ fn sweep(p: &Path) {
         if e.file_name().to_string_lossy().strip_prefix(&stem).and_then(|n| n.strip_suffix(".tmp")).is_some_and(|n| n.contains('-')) { let _ = std::fs::remove_file(e.path()); }
     }
 }
-/// Adı değiştirir (hedef varsa yerine geçer) ve değişikliği diske işletir.
+/// Ad değişikliğini diske işletir: buradan hata dönerse elektrik kesilince eski ad geri gelebilir.
 #[cfg(not(windows))]
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::rename(from, to)?;
-    // klasörü eşitleyemeyen dosya sisteminde ad değişikliği yine geçerlidir, yalnız kalıcılığı sistemin düzenine kalır
-    let _ = File::open(to.parent().unwrap()).and_then(|d| d.sync_all());
-    Ok(())
+fn sync_dir(p: &Path) -> io::Result<()> {
+    let dir = p.parent().unwrap();
+    #[cfg(test)] if dir.to_string_lossy().contains("eslenmeyen") { return Err(io::Error::from_raw_os_error(5)); }
+    match File::open(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }).and_then(|d| d.sync_all()) { Err(e) if !cannot_sync(&e) => Err(e), _ => Ok(()) }
 }
+/// Klasör eşitlemeyi hiç tanımayan dosya sistemi (EINVAL, EBADF, desteklenmiyor) ya da okunamayan klasör: yeniden
+/// denemek bir şey değiştirmez, kalıcılık sistemin düzenine kalır. G/Ç hatası ve dolu disk bunlardan değildir.
+#[cfg(not(windows))]
+fn cannot_sync(e: &io::Error) -> bool { matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported | ErrorKind::PermissionDenied) || e.raw_os_error() == Some(9) }
+/// Ad değişikliğini Windows'ta `rename` diske işletir (WRITE_THROUGH).
 #[cfg(windows)]
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
+fn sync_dir(_: &Path) -> io::Result<()> { Ok(()) }
+
+/// Adı değiştirir; hedef varsa yerine geçer.
+#[cfg(not(windows))]
+fn rename(from: &Path, to: &Path) -> io::Result<()> { std::fs::rename(from, to) }
+#[cfg(windows)]
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" { fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32; }
@@ -170,9 +185,27 @@ fn encode(id: &[u8; 32], exam: u64, pop: &Population) -> Vec<u8> {
     w.u(pop.progress.notes.len() as u64);
     for (g, t) in &pop.progress.notes { w.u(*g as u64); w.u(t.len() as u64); w.0.extend(t.as_bytes()) }
     w.u(exam);
+    w.u(pop.best.as_ref().map_or(0, |b| b.family as u64));
     let digest = sha(&[&w.0]);
     w.0.extend(digest);
     w.0
+}
+
+/// Diskteki kaydı sürdürmek ya da yeni bir koşuya yer açmak için açar. Sürdürülemeyen (bozuk, başka kurallarla
+/// evrilmiş) ya da `fresh` ile bırakılan kayıt kenara alınır, adı ikinci değerdir; alınamıyorsa hata döner ve
+/// üstüne yazılmamalıdır. `slot` yoksa klasör yazılamıyordur: yalnız okunur.
+pub fn resume(slot: Option<&Slot>, p: &Path, id: &[u8; 32], body: &Body, fresh: bool) -> io::Result<(Option<(Population, u64)>, Option<PathBuf>)> {
+    let old = open(p, id, body);
+    // ilk neslini bitirmemiş kayıt yalnız bir tohumdur, yedeklenmez
+    let aside = if p.exists() && (old.is_none() || fresh && old.as_ref().is_some_and(|o| o.0.generation > 1)) { Some(slot.ok_or(ErrorKind::PermissionDenied)?.set_aside()?) } else { None };
+    Ok((old.filter(|_| !fresh), aside))
+}
+/// Ailesi yazılmamış kayıttaki şampiyonun ailesi: `Newborn::id` aile sırasını taşır. O nesilden beri eleme ya da
+/// yenilenme olduysa sıra değişmiştir ve gerçek aile bilinemez; yaşayan en iyi aile gösterilir.
+fn origin(c: &Champion, families: &[Family], stats: &[GenStats], since: u32) -> u32 {
+    let n = families.len();
+    let same = c.id > 0 && c.generation > since && stats.iter().filter(|s| s.generation >= c.generation).all(|s| s.families as usize == n);
+    families[if same { (c.id - 1) as usize % POP % n } else { 0 }].id
 }
 
 /// None: bozuk ya da başka kurallarla evrilmiş.
@@ -190,15 +223,36 @@ pub fn open(p: &Path, id: &[u8; 32], body: &Body) -> Option<(Population, u64)> {
     let size = body.layout.size();
     let families: Vec<Family> = (0..r.n()?).map(|_| Some(Family { id: r.u()? as u32, score: r.f()?, mean: r.fs()?, speed: r.fs()? })).collect::<Option<_>>()?;
     if t.len() != 4 || families.is_empty() || families.iter().any(|f| f.mean.len() != size || f.speed.len() != size) { return None; }
-    let best = if r.u()? == 1 {
+    let mut best = if r.u()? == 1 {
         let (id, generation, v) = (r.u()?, r.u()? as u32, r.fs()?);
         let genome: Vec<i16> = (0..r.n()?).map(|_| Some(i16::from_le_bytes(r.take(2)?.try_into().ok()?))).collect::<Option<_>>()?;
         if v.len() != 3 || !body.layout.valid(&genome) { return None; }
-        Some(Best { info: Champion { id, generation, value: v[0], unsupported: v[1] == 0.0 }, genome, support: v[1], mark: v[2] })
+        Some(Best { info: Champion { id, generation, value: v[0], unsupported: v[1] == 0.0 }, genome, support: v[1], mark: v[2], family: 0 })
     } else { None };
-    let stats = (0..r.n()?).map(|_| Some(GenStats { generation: r.u()? as u32, alive: r.u()? as u32, families: r.u()? as u32, best: r.f()?, mean: r.f()?, rate_hz: r.f()? })).collect::<Option<_>>()?;
+    let stats: Vec<GenStats> = (0..r.n()?).map(|_| Some(GenStats { generation: r.u()? as u32, alive: r.u()? as u32, families: r.u()? as u32, best: r.f()?, mean: r.f()?, rate_hz: r.f()? })).collect::<Option<_>>()?;
     let notes = (0..r.n()?).map(|_| { let g = r.u()? as u32; let n = r.n()?; Some((g, String::from_utf8(r.take(n)?.into()).ok()?)) }).collect::<Option<_>>()?;
     let exam = r.u().unwrap_or(0);                               // ilk kayıtlarda yoktu
+    let family = r.u();                                          // sonradan eklendi
+    if let Some(b) = &mut best { b.family = family.map_or_else(|| origin(&b.info, &families, &stats, since), |f| f as u32); }
     Some((Population { seed, generation, support, tuning: Tuning { sigma: t[0], lr: t[1], momentum: t[2], families: t[3] as usize }, families, since, reached,
         progress: Progress { stats, champion: best.as_ref().map(|b| b.info.clone()), notes }, best }, exam))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Klasör eşitlenemezse yazma başarılı sayılmaz; kenara alınan kayıt ise silinmez.
+    #[cfg(not(windows))]
+    #[test]
+    fn unsynced_folder_is_not_a_saved_run() {
+        let dir = std::env::temp_dir().join(format!("evrim-sinama-eslenmeyen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (body, p) = (crate::body::stand_in(false), path(&dir, "dort", "yuru"));
+        let (pop, slot) = (Population::new(&body.layout, 5, Tuning::default(), 0.0), Slot::open(&p).unwrap());
+        assert_eq!(slot.write(&[0; 32], 0, &pop).unwrap_err().raw_os_error(), Some(5));
+        let bytes = std::fs::read(&p).unwrap();
+        assert_eq!(std::fs::read(slot.set_aside().unwrap()).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+        for (code, fine) in [(22, true), (95, true), (9, true), (13, true), (5, false), (28, false), (122, false)] { assert_eq!(cannot_sync(&io::Error::from_raw_os_error(code)), fine, "{code}"); }
+    }
 }

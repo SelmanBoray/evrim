@@ -5,7 +5,6 @@ use bevy::prelude::*;
 use evrim_kontrat::{BodyInfo, Shape, Side};
 
 const X: Vec3 = Vec3::X;
-const Y: Vec3 = Vec3::Y;
 const Z: Vec3 = Vec3::Z;
 
 pub fn hex(h: u32) -> Vec3 {
@@ -376,7 +375,6 @@ fn dog(c: &Ctx) -> Option<Vec<Piece>> {
     let (h, tip, hr) = snout(c, head);
     let len = (tip - h).length().max(0.05);
     let d = (tip - h).normalize_or(X);
-    let r0 = hr;
     let (buff, cream, mask) = (hex(0xBF945C), hex(0xE2CDA4), hex(0x231B17));
     let root = c.joint(0).z;
     let limbs = c.limbs();

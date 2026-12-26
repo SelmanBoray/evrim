@@ -464,12 +464,15 @@ impl Pace {
     }
     fn get(&self) -> Option<f32> { let (a, b) = (self.at.front()?, self.at.back()?); (b.0 - a.0 >= 1.0).then(|| (b.1 - a.1) / (b.0 - a.0)) }
 }
-fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar: Query<&mut Node, With<ClockBar>>, mut dots: Query<(&Dot, &mut BackgroundColor)>, time: Res<Time>, mut wait: Local<f32>, mut top: Local<Vec<usize>>, mut pace: Local<Pace>) {
+fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar: Query<&mut Node, With<ClockBar>>, mut dots: Query<(&Dot, &mut BackgroundColor)>, time: Res<Time>, mut wait: Local<f32>, mut top: Local<Vec<usize>>, mut pace: Local<Pace>, mut who: Local<Option<(u64, Mode, Option<u64>)>>) {
     let Some(c) = &sim.cur else { return };
     if ui.menu { return; }
     // Sıralama saniyede dört kez değişir, sayılar okunabilsin.
     *wait -= time.delta_secs();
-    let slow = *wait <= 0.0;
+    // Gösterilen yaratık ya da koşu değişince sıra beklenmez: levha halkayla aynı karede geçer, eski sıra yeni karede kullanılmaz.
+    let now = Some((c.run, c.mode, sim.shown(&ui).and_then(|i| c.creatures.get(i)).map(|x| x.id)));
+    let slow = *wait <= 0.0 || *who != now;
+    *who = now;
     if slow { *wait = 0.2; *top = ranks(&sim); }
     // nesil arası beklenirken süre durur ama yürüyüş sürer: ölçü benzetim saatiyledir
     if slow && let Some(i) = sim.shown(&ui) && let (Some(x), Some(p)) = (c.creatures.get(i), c.poses.get(i * sim.bodies[c.body].parts.len())) {
@@ -494,7 +497,7 @@ fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar
             Field::Record => pr.champion.as_ref().map_or("henüz rekor yok".into(), |x| format!("rekor {} {u}", num(x.value, 1))),
             Field::RecordBy => pr.champion.as_ref().map_or(String::new(), |x| format!("{}. nesil{}", x.generation, if x.unsupported { "" } else { " · destekli" })),
             Field::Name(i) => top.get(i).map_or(String::new(), |&k| name(k)),
-            Field::Val(i) => top.get(i).map_or(String::new(), |&k| format!("{} {u}", num(c.creatures[k].value, 1))),
+            Field::Val(i) => top.get(i).and_then(|&k| c.creatures.get(k)).map_or(String::new(), |x| format!("{} {u}", num(x.value, 1))),
             Field::Spikes => fo.map_or("–".into(), |f| big(f.spikes)), Field::Synops => fo.map_or("–".into(), |f| big(f.synops)),
             Field::Energy => fo.map_or("–".into(), |f| format!("{} µJ", num(f.energy_uj, if f.energy_uj < 10.0 { 2 } else { 1 }))), Field::Rate => fo.map_or("–".into(), |f| format!("{} Hz", num(f.rate_hz, 0))),
             Field::Who => fo.map_or(String::new(), |f| name(f.creature)),
@@ -508,7 +511,7 @@ fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar
     }
     let w = percent((c.time / c.duration.max(0.1) * 250.0).round() * 0.4);
     for mut n in &mut bar { if n.width != w { n.width = w; } }
-    if slow { for (d, mut b) in &mut dots { if let Some(&k) = top.get(d.0) { let col: Color = family_color(c.creatures[k].hue).into(); if b.0 != col { b.0 = col; } } } }
+    if slow { for (d, mut b) in &mut dots { if let Some(x) = top.get(d.0).and_then(|&k| c.creatures.get(k)) { let col: Color = family_color(x.hue).into(); if b.0 != col { b.0 = col; } } } }
 }
 /// İsim levhası yaratığın başının üstünde.
 fn tag(sim: Res<Sim>, ui: Res<Ui>, skins: Res<Skins>, cam: Query<(&Camera, &Transform)>, mut q: Query<(&mut UiTransform, &mut Visibility, &ComputedNode), With<TagNode>>, s: Res<UiScale>) {
@@ -552,6 +555,36 @@ mod tests {
             let f = FontRef::try_from_slice(f).unwrap();
             for c in "ğüşıöçĞÜŞİÖÇâîµ×·–…'#%".chars() { assert_ne!(f.glyph_id(c).0, 0, "{c} yok"); }
         }
+    }
+    /// Alanlar gerçek sistemle, kareler elle verilerek doldurulur; saat ilerlemediği için bekleme süresi hiç dolmaz.
+    #[test]
+    fn levha_beklemez_bos_kare_cokertmez() {
+        let mut sim = Sim::new(Box::new(crate::sim::tests::Mute));
+        sim.bodies = std::sync::Arc::new(vec![evrim_core::body::stand_in(false).info]);
+        let shot = |run: u64, mode: Mode, n: usize, who: usize| std::sync::Arc::new(Snapshot { run, mode, body: 0, skill: 0, generation: 1, time: 1.0, duration: 20.0, paused: false, clock: 1.0, poses: vec![], gens_per_s: 0.0, support: 0.0,
+            creatures: (0..n).map(|i| Creature { id: i as u64 + 1, family: i as u32, value: i as f32, ..default() }).collect(), focus: (n > 0).then(|| Focus { creature: who, ..default() }) });
+        sim.cur = Some(shot(1, Mode::Watch, 8, 2));
+        let mut w = World::new();
+        w.insert_resource(sim);
+        w.insert_resource(Ui { menu: false, focus: Some(2), ..default() });
+        w.insert_resource(Time::<()>::default());
+        let [tag, val] = [Field::Tag, Field::Val(0)].map(|f| w.spawn((f, Text::new(""))).id());
+        w.spawn((Dot(0), BackgroundColor(DIM)));
+        let run = w.register_system(fields);
+        w.run_system(run).unwrap();
+        assert!(w.get::<Text>(tag).unwrap().0.contains("#3 ") && w.get::<Text>(val).unwrap().0.starts_with("7,0"));
+        // seçim değişti ama motorun yeni beyni gelmedi: eski ad kalır; gelince aynı karede geçer
+        w.resource_mut::<Ui>().focus = Some(5);
+        w.run_system(run).unwrap();
+        assert!(w.get::<Text>(tag).unwrap().0.contains("#3 "));
+        w.resource_mut::<Sim>().cur = Some(shot(1, Mode::Watch, 8, 5));
+        w.run_system(run).unwrap();
+        assert!(w.get::<Text>(tag).unwrap().0.contains("#6 "), "{}", w.get::<Text>(tag).unwrap().0);
+        // çöken benzetimin boş karesi, panel yeniden kurulurken gelir
+        w.get_mut::<Text>(val).unwrap().0.clear();
+        w.resource_mut::<Sim>().cur = Some(shot(2, Mode::Idle, 0, 0));
+        w.run_system(run).unwrap();
+        assert_eq!(w.get::<Text>(val).unwrap().0, "");
     }
     #[test]
     fn sayi_ve_buyuk_harf() { assert_eq!(num(13.72, 1), "13,7"); assert_eq!(upper("insansı ışık"), "İNSANSI IŞIK"); assert_eq!(big(1_250_000), "1,2 mn"); }

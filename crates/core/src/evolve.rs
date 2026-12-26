@@ -32,7 +32,7 @@ impl Default for Tuning { fn default() -> Self { Tuning { sigma: 0.12, lr: 0.04,
 #[derive(Clone, Debug)]
 pub struct Family { pub id: u32, pub mean: Vec<f32>, pub speed: Vec<f32>, pub score: f32 }
 #[derive(Clone, Debug)]
-pub struct Best { pub info: Champion, pub genome: Vec<i16>, pub support: f32, /** sınav puanı */ pub mark: f32 }
+pub struct Best { pub info: Champion, pub genome: Vec<i16>, pub support: f32, /** sınav puanı */ pub mark: f32, /** doğduğu ailenin numarası */ pub family: u32 }
 
 #[derive(Clone, Debug)]
 pub struct Population {
@@ -166,7 +166,7 @@ impl Population {
             let mark = m.score as f32;
             if !beats(m.score) { continue; }
             let info = Champion { id: born[*i].id, generation: self.generation, value: m.value as f32, unsupported: now == 0.0 };
-            self.best = Some(Best { info: info.clone(), genome: born[*i].genome.clone(), support: now, mark });
+            self.best = Some(Best { info: info.clone(), genome: born[*i].genome.clone(), support: now, mark, family: self.families[born[*i].family].id });
             self.progress.champion = Some(info);
         }
     }

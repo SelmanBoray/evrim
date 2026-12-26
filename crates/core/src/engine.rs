@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, Ordering::SeqCst}, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,6 +21,10 @@ const SHOW: f64 = 30.0;
 const WATCHERS: usize = 5;
 /// Ekran hiç almazsa biriktirilen en çok tik (16 s).
 const KEEP_TICKS: usize = 8000;
+/// Yazılamayan koşu, motor boştayken de bu aralıkla yeniden denenir.
+const RETRY: Duration = Duration::from_secs(5);
+/// Kilitsiz klasör uyarısı koşu açılınca bu kadar durur.
+const WARN: Duration = Duration::from_secs(20);
 
 /// Kilitler yalnız işaretçi değişirken tutulur; birleştirme, kopya ve bellek bırakma hep dışarıda olur.
 #[derive(Default)]
@@ -79,7 +83,7 @@ impl Simulation {
         let pool = |n: usize, nice: i32, spare: bool| Arc::new(rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("evrim-{i}")).start_handler(move |_| yield_to_screen(nice, spare)).build().expect("iş havuzu"));
         let (watch, pool) = (pool(WATCHERS.min(threads), 1, false), pool(threads, 10, spare));
         let thread = std::thread::Builder::new().name("evrim-sim".into()).spawn(move || Core {
-            bodies, rough_bodies: vec![], load, ids, tags: HashMap::new(), dir, shared: sh, pool, watch, run: 0, job: None, play: None, turbo: false, paused: false, idle: false, speed: 1.0, rough: false, focus: 0,
+            bodies, rough_bodies: vec![], load, ids, tags: HashMap::new(), dir, shared: sh, pool, watch, run: 0, job: None, waiting: vec![], play: None, turbo: false, paused: false, speed: 1.0, rough: false, focus: 0,
             ticks: vec![], tick_no: 0, clock: 0.0, gps: 0.0, saved_at: Instant::now(),
         }.main(rx)).expect("simülasyon iş parçacığı");
         Simulation { bodies: infos, shared, tx, thread: Some(thread) }
@@ -139,7 +143,7 @@ struct Play { world: World, round: u64, info: Champion, support: f32, family: u3
 
 struct Core {
     bodies: Vec<Arc<Body>>, rough_bodies: Vec<Arc<Body>>, load: fn(bool) -> Vec<Body>, ids: Vec<Vec<[u8; 32]>>, /** sınav kimlikleri, gerektikçe */ tags: HashMap<(usize, usize), u64>, dir: PathBuf, shared: Arc<Shared>, pool: Arc<rayon::ThreadPool>, watch: Arc<rayon::ThreadPool>,
-    run: u64, job: Option<Job>, play: Option<Play>, turbo: bool, paused: bool, /** koşu menüde: kaydı yazılamadığı için bellekte bekliyor */ idle: bool, speed: f64, rough: bool, focus: usize,
+    run: u64, job: Option<Job>, /** kaydı yazılamadığı için bellekte bekleyen, ekranda olmayan koşular; yazılınca listeden çıkar */ waiting: Vec<Job>, play: Option<Play>, turbo: bool, paused: bool, speed: f64, rough: bool, focus: usize,
     /// Odaktaki beynin henüz yayımlanmamış tikleri; tick_no motorun ömrü boyunca artar.
     ticks: Vec<Vec<u8>>, tick_no: u64, clock: f64, gps: f32, saved_at: Instant,
 }
@@ -151,14 +155,16 @@ impl Core {
             match catch_unwind(AssertUnwindSafe(|| self.turn(&rx, &mut pace))) { Ok(true) => {} Ok(false) => return, Err(_) => self.crashed() }
         }
     }
-    /// Bir hesap çöktü: son sağlam nesil kaydedilir, koşu durur, oyuncu öğrenir. Program sürer.
+    /// Bir hesap çöktü: son sağlam nesil kaydedilir, yazılamıyorsa bellekte bekler. Koşu durur, oyuncu öğrenir, program sürer.
     fn crashed(&mut self) {
         if let Some(j) = &mut self.job { j.next = None; }
-        let kept = catch_unwind(AssertUnwindSafe(|| self.save())).unwrap_or(false);
-        (self.job, self.play, self.turbo, self.idle) = (None, None, false, false);
+        let _ = catch_unwind(AssertUnwindSafe(|| self.save()));
+        let kept = self.job.as_ref().is_none_or(Job::is_kept);
+        self.park();
+        (self.play, self.turbo) = (None, false);
         self.ticks.clear();
         self.run += 1;
-        self.shared.say(Some(if kept { "Benzetim beklenmedik biçimde durdu. Koşu son biten nesliyle kayıtlı, menüden sürdürülebilir." } else { "Benzetim beklenmedik biçimde durdu ve koşu kaydedilemedi. Son kayıt duruyor." }.into()));
+        self.shared.say(Some(if kept { "Benzetim beklenmedik biçimde durdu. Koşu son biten nesliyle kayıtlı, menüden sürdürülebilir.".into() } else { format!("Benzetim beklenmedik biçimde durdu ve koşu kaydedilemedi: {}. Son biten nesli bellekte bekliyor; klasör yazılabilir olunca kaydedilir, menüden de sürdürülebilir.", self.place()) }));
         self.publish();
     }
     /// false: motor kapandı.
@@ -182,7 +188,12 @@ impl Core {
             }
         }
         self.settle(false);
-        if self.resting() { (*last, *debt) = (Instant::now(), 0.0); return true; }
+        if self.resting() {
+            (*last, *debt) = (Instant::now(), 0.0);
+            // yazılamamış koşu oyuncu bir şey yapmasa da kurtulur; yine olmazsa ekrandaki ileti değişmez
+            if self.saved_at.elapsed() >= RETRY { let said = self.shared.trouble.lock().unwrap().clone(); if !self.save() { Shared::set(&self.shared.trouble, said); } }
+            return true;
+        }
         if self.turbo && self.play.is_none() { self.generation(); (*last, *debt) = (Instant::now(), 0.0); return true; }
         let now = Instant::now();
         *debt += (now - *last).as_secs_f64() * self.speed / CTRL_DT;
@@ -194,7 +205,7 @@ impl Core {
         std::thread::sleep(Duration::from_secs_f64(((1.0 - *debt) * CTRL_DT / self.speed.max(0.05)).clamp(0.0005, 0.02)));
         true
     }
-    fn resting(&self) -> bool { self.job.is_none() || self.paused || self.idle }
+    fn resting(&self) -> bool { self.job.is_none() || self.paused }
 
     fn command(&mut self, c: Command) {
         match c {
@@ -202,16 +213,13 @@ impl Core {
                 if body >= self.bodies.len() || skill >= TASKS.len() { return; }
                 self.settle(true);
                 self.shared.say(None);
-                let kept = self.save();
-                (self.play, self.paused, self.idle, self.focus, self.gps) = (None, false, false, 0, 0.0);
+                self.save();
+                self.park();                                     // aynı kayda yeniden başlanıyorsa kilidi önce bırakılır
+                (self.play, self.paused, self.focus, self.gps) = (None, false, 0, 0.0);
                 self.ticks.clear();
-                // kaydı yazılamamış koşu isteniyorsa bellektekiyle sürer
-                if !kept && !fresh && self.job.as_ref().is_some_and(|j| (j.body, j.skill) == (body, skill)) { self.run += 1; } else {
-                    self.job = None;                             // aynı kayda yeniden başlanıyorsa kilidi önce bırakılır
-                    self.start(body, skill, fresh);
-                }
+                match self.waiting.iter().position(|j| (j.body, j.skill) == (body, skill)) { Some(i) => self.recall(i, fresh), None => self.start(body, skill, fresh) }
             }
-            Command::Stop => { self.settle(true); if self.save() { self.job = None; } (self.play, self.turbo, self.idle) = (None, false, self.job.is_some()); self.run += 1; }
+            Command::Stop => { self.settle(true); self.save(); self.park(); (self.play, self.turbo) = (None, false); self.run += 1; }
             Command::Pause(p) => self.paused = p,
             Command::Speed(s) => if s.is_finite() { self.speed = (s as f64).clamp(0.05, 32.0) },
             Command::Turbo(t) => { self.settle(true); if self.turbo && !t { self.save(); } if t { self.play = None; } self.turbo = t; self.ticks.clear(); }
@@ -229,6 +237,33 @@ impl Core {
         if rough == self.shared.ground.lock().unwrap().blocks.is_empty() { Shared::set(&self.shared.ground, Arc::new(self.play.as_ref().filter(|_| rough).map(|p| p.world.body.ground.clone()).unwrap_or_default())); }
     }
 
+    /// Koşuyu ekrandan alır. Son biten nesli diskteyse bırakılır, değilse bellekte bekler: hiçbir yol onu atmaz.
+    fn park(&mut self) {
+        let Some(mut j) = self.job.take() else { return };
+        if j.is_kept() { return; }
+        (j.worlds, j.born, j.next) = (vec![], Arc::default(), None);
+        self.waiting.push(j);
+    }
+    /// Bellekte bekleyen koşuyu sürdürür. Sıfırdan başlamak onu silmek olurdu, kaydı yazılana kadar geri çevrilir.
+    fn recall(&mut self, i: usize, fresh: bool) {
+        self.run += 1;
+        if fresh {
+            self.shared.say(Some(format!("Sıfırdan başlanmadı: bu bedenin son koşusu kaydedilemedi ve bellekte bekliyor. Önce klasör yazılabilir olmalı: {}", self.place())));
+            return;
+        }
+        let j = self.waiting.remove(i);
+        let body = self.bodies[j.body].clone();
+        Shared::set(&self.shared.progress, Arc::new(j.pop.progress.clone()));
+        let j = self.job.insert(j);                              // hazırlık çökerse de koşu elde kalır
+        self.pool.install(|| j.next(&body));
+    }
+    /// Kayıt klasörünün oyuncuya söylenen adı.
+    fn place(&self) -> String { std::path::absolute(&self.dir).unwrap_or(self.dir.clone()).display().to_string() }
+    fn warning(&self) -> Option<String> {
+        self.job.as_ref()?.slot.as_ref()?.unlocked.filter(|t| t.elapsed() < WARN)?;
+        Some(format!("Bu klasör dosya kilidi tanımıyor: {}. Aynı koşuyu iki pencerede birden açma, biri ötekinin kaydının üstüne yazar.", self.place()))
+    }
+
     fn start(&mut self, b: usize, s: usize, fresh: bool) {
         let (body, task) = (self.bodies[b].clone(), TASKS[s]);
         let path = save::path(&self.dir, &body.key, task.key());
@@ -238,18 +273,15 @@ impl Core {
             Err(e) if e.kind() == ErrorKind::WouldBlock => { self.shared.say(Some("Bu koşu başka bir EVRİM penceresinde açık. Önce onu kapat ya da başka bir beden seç.".into())); return; }
             Err(_) => None,                                      // yazılamayan klasör: ilk kayıt denemesi söyler
         };
-        let old = save::open(&path, &self.ids[b][s], &body);
-        let (mut note, mut kept) = (None, 0);
-        // ilk neslini bitirmemiş kayıt yalnız bir tohumdur, yedeklenmez
-        if path.exists() && (old.is_none() || fresh && old.as_ref().is_some_and(|p| p.0.generation > 1)) {
-            // kenara alınamayan kaydın üstüne yazılmaz: koşu başlamaz
-            match slot.as_ref().map_or(Err(ErrorKind::PermissionDenied.into()), |s| s.set_aside()) {
-                Ok(p) => if !fresh { note = Some((1, format!("Eski kayıt bu kurallarla sürmüyor, kenara alındı: {}", p.file_name().unwrap().to_string_lossy()))) },
-                Err(e) => { self.shared.say(Some(format!("Koşu başlamadı: eski kayıt kenara alınamadı ({}).", reason(&e)))); return; }
-            }
-        }
+        // kenara alınamayan kaydın üstüne yazılmaz: koşu başlamaz
+        let (old, aside) = match save::resume(slot.as_ref(), &path, &self.ids[b][s], &body, fresh) {
+            Ok(x) => x,
+            Err(e) => { self.shared.say(Some(format!("Koşu başlamadı: eski kayıt kenara alınamadı ({}).", reason(&e)))); return; }
+        };
+        let note = aside.filter(|_| !fresh).map(|p| (1, format!("Eski kayıt bu kurallarla sürmüyor, kenara alındı: {}", p.file_name().unwrap().to_string_lossy())));
+        let mut kept = 0;
         let tag = *self.tags.entry((b, s)).or_insert_with(|| self.pool.install(|| save::exam_tag(&body, task)));
-        let mut pop = match old.filter(|_| !fresh) {
+        let mut pop = match old {
             // rekor başka bir sınavla alınmışsa bugünküyle yeniden ölçülür, yoksa yeni adaylarla karşılaştırılamaz
             Some((mut p, was)) => { if was == tag { kept = p.generation; } else { self.pool.install(|| save::remeasure(&mut p, &body, task)); } p }
             None => {
@@ -262,14 +294,14 @@ impl Core {
         let mut job = Job { body: b, skill: s, pop, born: Arc::default(), worlds: vec![], t: 0.0, next: None, slot, kept };
         self.pool.install(|| job.next(&body));
         self.job = Some(job);
-        self.save();                                             // yazılamayan klasör daha ilk anda anlaşılsın
+        if self.save() { self.shared.say(self.warning()); }      // yazılamayan klasör daha ilk anda anlaşılsın
     }
     fn show(&mut self, round: u64) {
         let Some(j) = &self.job else { return };
         let Some(best) = &j.pop.best else { return };
         let body = if self.rough { self.rough_bodies.get(j.body).unwrap_or(&self.bodies[j.body]) } else { &self.bodies[j.body] };
         self.ticks.clear();                                      // eski turun tikleri yeni beyne yazılmasın
-        self.play = Some(Play { world: World::new(body, &best.genome, Cond { seed: mix(0x90 + round), support: best.support as f64 }), round, info: best.info.clone(), support: best.support, family: j.pop.families[0].id });
+        self.play = Some(Play { world: World::new(body, &best.genome, Cond { seed: mix(0x90 + round), support: best.support as f64 }), round, info: best.info.clone(), support: best.support, family: best.family });
     }
 
     /// Bir kontrol adımı.
@@ -339,41 +371,28 @@ impl Core {
         Shared::set(&self.shared.progress, Arc::new(j.pop.progress.clone()));
         if !self.turbo || self.saved_at.elapsed().as_secs() >= 5 { self.save(); }
     }
-    /// true: koşunun son biten nesli diskte (ya da yazılacak bir şey yok). Yazılamayan nesil menüde kayıtlı görünmez.
+    /// true: her koşunun son biten nesli diskte, bellekte bekleyenlerin de. Yazılamayan nesil menüde kayıtlı görünmez.
     fn save(&mut self) -> bool {
         self.saved_at = Instant::now();
-        let Some(j) = &mut self.job else { return true };
-        if j.kept == j.pop.generation { return true; }
-        let (key, p) = ((j.body, j.skill), save::path(&self.dir, &self.bodies[j.body].key, TASKS[j.skill].key()));
-        let tag = self.tags.get(&key).copied().unwrap_or(0);
-        let done = (|| {
-            if j.slot.is_none() {
-                // klasör sonradan yazılır oldu: arada yazılmış bir kayıt varsa üstüne yazılmaz
-                let s = save::Slot::open(&p)?;
-                if p.exists() { s.set_aside()?; }
-                j.slot = Some(s);
-            }
-            j.slot.as_ref().unwrap().write(&self.ids[j.body][j.skill], tag, &j.pop)
-        })();
-        match done {
-            Ok(()) => {
-                j.kept = j.pop.generation;
-                Shared::set(&self.shared.trouble, None);
-                let p = Arc::new(j.pop.progress.clone());
-                self.shared.saved.lock().unwrap().insert(key, p);
-                true
-            }
-            Err(e) => {
-                let dir = std::path::absolute(&self.dir).unwrap_or(self.dir.clone());
-                self.shared.say(Some(format!("Koşu kaydedilemiyor: {} ({})", dir.display(), reason(&e))));
-                false
+        let (mut wrote, mut fault) = (false, None);
+        for j in self.waiting.iter_mut().chain(&mut self.job).filter(|j| !j.is_kept()) {
+            let key = (j.body, j.skill);
+            match j.store(&save::path(&self.dir, &self.bodies[j.body].key, TASKS[j.skill].key()), &self.ids[j.body][j.skill], self.tags.get(&key).copied().unwrap_or(0)) {
+                Ok(()) => { wrote = true; let p = Arc::new(j.pop.progress.clone()); self.shared.saved.lock().unwrap().insert(key, p); }
+                Err(e) => { fault.get_or_insert(e); }
             }
         }
+        self.waiting.retain(|j| !j.is_kept());
+        if let Some(e) = &fault {
+            let left: Vec<String> = self.waiting.iter().map(|j| format!("{} ({}. nesil)", self.bodies[j.body].info.title, j.pop.generation)).collect();
+            self.shared.say(Some(format!("Koşu kaydedilemiyor: {} ({}){}", self.place(), reason(e), if left.is_empty() { String::new() } else { format!(". Bellekte bekleyen: {}", left.join(", ")) })));
+        } else if wrote { self.shared.say(self.warning()); }
+        fault.is_none()
     }
 
     fn publish(&mut self) {
         let mut s = Snapshot { run: self.run, mode: Mode::Idle, body: 0, skill: 0, generation: 0, time: 0.0, duration: 0.0, paused: self.paused, clock: self.clock, creatures: vec![], poses: vec![], focus: None, gens_per_s: self.gps, support: 0.0 };
-        if let Some(j) = self.job.as_ref().filter(|_| !self.idle) {
+        if let Some(j) = &self.job {
             let task: &dyn Task = TASKS[j.skill];
             (s.body, s.skill, s.generation, s.support) = (j.body, j.skill, j.pop.generation, j.pop.support as f32);
             let mut add = |w: &World, id: u64, family: u32| {
@@ -401,6 +420,18 @@ impl Core {
     }
 }
 impl Job {
+    fn is_kept(&self) -> bool { self.kept == self.pop.generation }
+    fn store(&mut self, p: &Path, id: &[u8; 32], tag: u64) -> std::io::Result<()> {
+        if self.slot.is_none() {
+            // klasör sonradan yazılır oldu: arada yazılmış bir kayıt varsa üstüne yazılmaz
+            let s = save::Slot::open(p)?;
+            if p.exists() { s.set_aside()?; }
+            self.slot = Some(s);
+        }
+        self.slot.as_ref().unwrap().write(id, tag, &self.pop)?;
+        self.kept = self.pop.generation;
+        Ok(())
+    }
     fn next(&mut self, body: &Arc<Body>) {
         self.born = Arc::new(self.pop.newborns(&body.layout));
         evolve::prepare(&mut self.worlds, body, &self.born, self.pop.cond());
@@ -472,5 +503,51 @@ mod tests {
             drop(e);
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+    /// Klasör yazılamazken çöken koşunun son sağlam nesli bellekte kalır, sürdürülür ve sonra kaydedilir.
+    #[cfg(unix)]
+    #[test]
+    fn crash_with_an_unwritable_folder_keeps_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("evrim-sinama-coken-dolu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        if std::fs::write(dir.join("x"), b"").is_ok() { let _ = std::fs::remove_dir_all(&dir); return; }     // kök kullanıcı izin tanımaz
+        let mut e = Simulation::at(dir.clone(), faulty);
+        let t = Instant::now();
+        let wait = |e: &mut Simulation, f: &dyn Fn(&Simulation, Option<Arc<Snapshot>>) -> bool| loop { let s = e.poll(); if f(e, s) { return; } assert!(t.elapsed() < Duration::from_secs(90)); std::thread::sleep(Duration::from_millis(3)); };
+        e.send(Command::Start { body: 0, skill: 0, fresh: true });
+        e.send(Command::Turbo(true));
+        wait(&mut e, &|e, _| e.trouble().is_some_and(|t| t.contains("bellekte bekliyor")));
+        assert!(e.saved(0, 0).is_none());
+        e.quit();
+        wait(&mut e, &|e, _| e.closed().is_some());
+        assert_eq!(e.closed(), Some(false), "kaydedilmemiş koşu varken kapanış başarılı görünmez");
+        e.send(Command::Start { body: 0, skill: 0, fresh: false });
+        wait(&mut e, &|_, s| s.is_some_and(|s| s.mode == Mode::Watch && s.generation == 2));
+        mode(0o755);
+        e.quit();
+        wait(&mut e, &|e, _| e.closed().is_some());
+        assert_eq!((e.closed(), e.saved(0, 0).unwrap().stats.len()), (Some(true), 1));
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    fn unlocked(rough: bool) -> Vec<Body> { let mut b = body::stand_in(rough); b.key = "kilitsiz".into(); vec![b] }
+    /// Kilit tanımayan klasörde oyun yine oynanır ve kaydeder; oyuncu iki pencerenin tehlikesini öğrenir.
+    #[test]
+    fn folder_without_locks_is_playable_and_told() {
+        let dir = std::env::temp_dir().join(format!("evrim-sinama-kilitsiz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for _ in 0..2 {                                          // ilki yeni koşu, ikincisi kayıttan
+            let mut e = Simulation::at(dir.clone(), unlocked);
+            e.send(Command::Start { body: 0, skill: 0, fresh: false });
+            let t = Instant::now();
+            while e.poll().is_none_or(|s| s.mode != Mode::Watch) { assert!(t.elapsed() < Duration::from_secs(60)); std::thread::sleep(Duration::from_millis(3)); }
+            assert!(e.trouble().unwrap().contains("iki pencerede"));
+            assert!(e.saved(0, 0).is_some());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

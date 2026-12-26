@@ -131,9 +131,9 @@ pub fn family_color(hue: f32) -> LinearRgba {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    struct Mute;
+    pub struct Mute;
     impl Engine for Mute {
         fn bodies(&self) -> Arc<Vec<BodyInfo>> { Arc::default() }
         fn saved(&self, _: usize, _: usize) -> Option<Progress> { None }

@@ -1,12 +1,13 @@
 //! Ekransız evrim ve ölçüm.
 //!   evrim-basliksiz evrim [--govde dort] [--nesil 200 | --dakika 25] [--tohum 1] [--surdur] [--is 10] [--sigma s] [--hiz lr] [--aile n]
-//!       kaydı çalışma klasöründe kayitlar/3d/<gövde>-t<tohum>.evrim olarak bırakır
+//!       kaydı çalışma klasöründe kayitlar/3d/<gövde>-t<tohum>-yuru.evrim olarak bırakır; aynı kaydı iki süreç
+//!       yazamaz, sürdürülmeyen eski kayıt silinmez, -eski-N adıyla kenara alınır
 //!   evrim-basliksiz sinav --govde insansi --kayit yol [--poz yol] [--uzun]
 //!       kayıttaki şampiyonu 64 görülmemiş koşulda 15 s yürütür; --uzun: 180 s itmeli ve tek itmeli sınavlar da
 //!   evrim-basliksiz olcum [--govde dort]
 use evrim_core::{body::{self, Body, CTRL_DT, frame}, brain::Brain, evolve::*, kontrat::Side, rng::{Rng, mix}, save, world::*};
 use rayon::prelude::*;
-use std::{path::Path, sync::Arc, time::Instant};
+use std::{io::ErrorKind, path::Path, sync::Arc, time::Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,7 +45,14 @@ fn evolve(body: &Arc<Body>, seed: u64, gens: u32, minutes: f64, t: Tuning, suppo
     let mut told = -1e9;
     let path = save::path(Path::new("kayitlar/3d"), &format!("{}-t{seed}", body.key), task.key());
     let id = save::fingerprint(body, task);
-    if resume && let Some(old) = save::read(&path, &id, body) {
+    let stop = |t: String| -> ! { eprintln!("t{seed}: {t}"); std::process::exit(1) };
+    // koşu bitene kadar elde tutulur: aynı kaydı sürdüren ikinci süreç, eskimiş bir nesli yeninin üstüne yazabilirdi
+    let slot = save::Slot::open(&path).unwrap_or_else(|e| stop(if e.kind() == ErrorKind::WouldBlock { "bu koşu başka bir süreçte açık".into() } else { format!("{} açılamadı: {e}", path.display()) }));
+    if slot.unlocked.is_some() { eprintln!("t{seed}: {} dosya kilidi tanımıyor; aynı koşuyu iki süreçte açma, biri ötekinin kaydının üstüne yazar", path.parent().unwrap().display()); }
+    let (old, aside) = save::resume(Some(&slot), &path, &id, body, !resume).unwrap_or_else(|e| stop(format!("eski kayıt kenara alınamadı, koşu başlamadı: {e}")));
+    if let Some(q) = aside { println!("t{seed}: eski kayıt {}, kenara alındı: {}", if resume { "bozuk ya da başka kurallarla evrilmiş" } else { "sürdürülmüyor" }, q.display()); }
+    let mut saved = Ok(());
+    if let Some((old, _)) = old {
         p = old;
         if let Some(b) = &mut p.best { b.mark = exam(body, task, &[&b.genome], FINAL, b.support as f64)[0].score as f32; }
         println!("t{seed}: nesil {} kaydından sürüyor", p.generation);
@@ -61,13 +69,16 @@ fn evolve(body: &Arc<Body>, seed: u64, gens: u32, minutes: f64, t: Tuning, suppo
             let c = p.best.as_ref().unwrap();
             println!("t{seed} nesil {g:4} destek {s:.2} | en iyi {:5.2} m, ort {:5.2} m, nitelik {:.2}, ayakta {:3}, süre {:4.1} s, puan {:6.2} | şampiyon {:5.2} m (nesil {}, {}) | {:.0} s",
                 st.best, st.mean, out.iter().map(|o| o.quality).sum::<f64>() / n, st.alive, out.iter().map(|o| o.time).sum::<f64>() / n, out.iter().map(|o| o.score).sum::<f64>() / n, c.info.value, c.info.generation, if c.info.unsupported { "desteksiz" } else { "destekli" }, now);
-            save::write(&path, &id, &p).unwrap();
+            // yazılamayan kayıt koşuyu yıkmaz, sıradaki satırda yeniden denenir
+            saved = slot.write(&id, 0, &p);
+            if let Err(e) = &saved { eprintln!("t{seed}: kaydedilemiyor: {e}"); }
         }
         if last { break; }
     }
     for (g, n) in &p.progress.notes { println!("  {g}: {n}"); }
     println!("SON ortalama t{seed}: {}", report(body, &p.mean_genome(&body.layout), 0.0));
     println!("SON şampiyon t{seed}: {}", report(body, &p.best.as_ref().unwrap().genome, 0.0));
+    if saved.is_err() { stop("son nesil kaydedilemedi".into()); }
 }
 
 /// Bir yürüyüşün gözle aranan özellikleri, puanlamadan bağımsız ölçülür.
