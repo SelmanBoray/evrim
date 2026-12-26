@@ -153,6 +153,8 @@ def _leg_pair(make):
 
 # ─────────────────────────────── İNSANSI ────────────────────────────────
 # Bütün insan ölçüleri bu bölümdedir. 1.75 m, 73 kg yetişkin erkek.
+# Değerler aşağıdaki eserlerde yayımlanan tipik insan değerlerine uyar, ancak yayınlarla tek
+# tek karşılaştırılmadı.
 #
 # Uzunluklar  Winter, "Biomechanics and Motor Control of Human Movement" (Drillis ve Contini
 #             oranları × boy): ayak bileği 0.039, diz 0.285, kalça 0.530, omuz 0.818, dirsek
@@ -162,7 +164,7 @@ def _leg_pair(make):
 # Açılar      AAOS / Norkin ve White gonyometri değerleri, derece.
 # Torklar     Genç erkeklerde yayımlanmış izometrik/izokinetik tepe değerlerinin yuvarlağı;
 #             kişiden kişiye ±%30 oynar. Eklem listesinin çıkış noktası cleoanka/echospike
-#             (MIT) docs/body.js human(); oranlar ve değerler yukarıdaki kaynaklardan alındı.
+#             (MIT) docs/body.js human(); oranlar ve değerler için yukarıdaki eserler esas alındı.
 #
 # EMİN OLUNMAYANLAR: boyun ve parmak yayı (canlıda kasla değişir), kasılmasız en yüksek hızlar
 # (izokinetik eğrinin doğrusal uzatması), bel açısı (bel ve sırt omurları tek menteşede toplandı).

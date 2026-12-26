@@ -25,13 +25,14 @@ class SpikeTape:
         """world.step() çağrısından hemen sonra çağrılır. Adım atılmadıysa bir şey eklemez.
 
         Temas, beynin o adımın başında duyduğudur (son girdiler). Fizik beyinden sonra
-        ilerlediği için world.contacts bir adım ilerisini gösterir."""
+        ilerlediği için world.contacts bir adım ilerisini gösterir. Düşenin beyni artık duymaz; onun
+        için yere çarptığı andaki temas yazılır."""
         s = world.brains.spikes
         if s is None or world.t == self.t:
             return
         self.t = world.t
-        self.steps.append((self.ticks, len(s), np.packbits(s, axis=2),
-                           world.last_x[:, self.n_in - world.ns:] > 0))
+        touch = np.where(world.alive[:, None], world.last_x[:, self.n_in - world.ns:], world.contacts[:, :world.ns])
+        self.steps.append((self.ticks, len(s), np.packbits(s, axis=2), touch > 0))
         self.ticks += len(s)
         self.count += 1
 

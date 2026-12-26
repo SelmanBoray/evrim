@@ -146,7 +146,7 @@ class Raster:
             self.ring.fill(FIELD)
             self.head = 0                    # yazılan toplam tik (bu görünümde)
             self.col_buf = np.zeros(self.rows.n_rows + 1)
-            self.hist = []
+            self.hist, self.rate_now = [], 0.0
             self.air = [0] * len(self.lanes)
             self.compass, self.strides = None, -1
         if self.next == tape.count:

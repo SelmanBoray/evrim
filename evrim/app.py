@@ -54,12 +54,13 @@ class Session:
         self.lethal = any(p.lethal for p in self.plan.parts)
         self.pop = None
         self.locked, old = False, None          # old: kenara ayrılan kaydın yeni adı
-        if os.path.exists(save_path(key)) and (not fresh or not peek(self.layout, save_path(key))):
-            try:
-                self.pop = Population.load(self.layout, save_path(key))
-                self.chron.add(self.pop.gen, f"Kayıttan devam ediliyor: nesil {self.pop.gen}.", MINT)
-                for h in self.pop.history:      # kronik dönüm noktalarını tekrar tetiklemesin
+        if os.path.exists(save_path(key)):
+            try:                        # baştan başlarken de tümü okunur: üstüne yalnız sağlam kayıt yazılır
+                pop = Population.load(self.layout, save_path(key))
+                self.chron.add(pop.gen, f"Kayıttan devam ediliyor: nesil {pop.gen}.", MINT)
+                for h in pop.history:           # kronik dönüm noktalarını tekrar tetiklemesin
                     self._mark_seen(h)
+                self.pop = None if fresh else pop
             except Exception as e:      # bozuk ya da başka kurallı kayıt: saklanır, sıfırdan başlanır
                 print("kayıt yüklenemedi:", e)
                 try:
@@ -68,6 +69,7 @@ class Session:
                     print("eski kayıt taşınamadı, bu oturum kaydedilmeyecek:", e)
                     self.locked = True
         if self.pop is None:
+            self.chron = hud.Chronicle()
             self.pop = Population(self.layout)
             self.chron.add(1, f"{POP} rastgele beyin doğdu. Hiçbiri yürümeyi bilmiyor.", MINT)
 
@@ -194,11 +196,12 @@ class Session:
     def _events(self, h, announce):
         g, ch = h["gen"], self.chron
         before = len(ch.items)
+        far, name = h.get("far", h["best"]), h.get("far_name", h["top_name"])      # eski kayıtta yoktur
         for m in MILESTONES:
-            if h["best"] >= m:
+            if far >= m:
                 ch.add(g, f"İlk kez {m} metre aşıldı!", (255, 230, 150), key=("m", m))
                 if announce and len(ch.items) > before and self.mode == "turbo":
-                    self.banners.push(f"{m} METRE!", f"nesil {g} · {h['top_name']}", GOLD, 2.2)
+                    self.banners.push(f"{m} METRE!", f"nesil {g} · {name}", GOLD, 2.2)
                 before = len(ch.items)
         if self.lethal and h.get("survivors", -1) > 0 and not h.get("support"):
             ch.add(g, "İlk kez biri 15 saniye boyunca düşmeden kaldı.", (170, 230, 255), key="s1")
@@ -710,7 +713,8 @@ class Menu:
             st = text(f"{len(pl.hinges)} eklem · {mass:.0f} kg · {c['world'].brains.chip_usage()['neurons']} nöron", 12, (130, 140, 175))
             screen.blit(st, (rr.centerx - st.get_width() / 2, rr.y + px(296)))
             sv = c["save"]
-            lab = f"devam: nesil {sv['gen']} · rekor {sv['record']:.1f} m" if sv else \
+            best = "şampiyon" if c["L"].task.by_score else "rekor"
+            lab = f"devam: nesil {sv['gen']} · {best} {sv['record']:.1f} m" if sv else \
                 "eski kayıt saklanır · yeni başla" if c["stale"] else "yeni başla"
             t2 = text(lab, 12, acc if sv else (150, 160, 190), True)
             screen.blit(t2, (rr.centerx - t2.get_width() / 2, rr.y + px(324)))

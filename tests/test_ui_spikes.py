@@ -184,6 +184,70 @@ class Screen(unittest.TestCase):
             self.assertEqual(f.read(), old)
         os.remove(path)
 
+    def test_damaged_save_is_kept(self):
+        """Kimliği ve özeti sağlam, dizisi bozuk kayıt sağ tıkla da ezilmez."""
+        path, L = A.save_path("tirtil"), brain_layout(PLANS["tirtil"])
+        for part in ("genomes", "sigma"):
+            pop = Population(L, seed=0)
+            if part == "sigma":
+                pop.sigma = pop.sigma[:5]           # okunur ama eksik
+            pop.save(path)
+            with open(path, "rb") as f:
+                data = bytearray(f.read())
+            if part == "genomes":
+                at = data.index(pop.genomes.tobytes()[:64])
+                data[at] ^= 1                       # tek bit: sağlama toplamı tutmaz
+                with open(path, "wb") as f:
+                    f.write(data)
+            self.assertIsNotNone(A.peek(L, path))
+            self.app.start("tirtil", True)
+            s = self.app.session
+            name = next(b[1] for b in s.banners.q).rpartition(" ")[2]
+            self.assertTrue(s.save())
+            with open(os.path.join(A.SAVE_DIR, name), "rb") as f:
+                self.assertEqual(f.read(), data)
+            os.remove(os.path.join(A.SAVE_DIR, name))
+        os.remove(path)
+
+    def test_rate_is_cleared_for_an_empty_tape(self):
+        s, _, _ = self.session("kanguru")
+        s.raster.rate_now = 55.0
+        w = World(s.plan, brain_layout(s.plan).random(1, np.random.default_rng(0)))
+        s.raster.draw(self.app.screen, 0, 0, SpikeTape(w), 0, "", 0.0)
+        self.assertEqual(s.raster.rate_now, 0.0)
+
+    def test_card_names_the_champion_like_the_game(self):
+        for key, word in (("insansi", "şampiyon"), ("tirtil", "rekor")):
+            pop = Population(brain_layout(PLANS[key]), seed=0)
+            pop.evolve(np.arange(POP, dtype=float))
+            pop.save(A.save_path(key))
+            self.app.menu.refresh()
+            said, text = [], A.text
+            with mock.patch.object(A, "text", lambda t, *a: (said.append(t), text(t, *a))[1]):
+                self.app.menu.draw(self.app.screen, 1 / 60, 0.0)
+            self.assertIn(f"devam: nesil 2 · {word} 95.0 m", said)
+            os.remove(A.save_path(key))
+
+    def test_milestones_follow_the_farthest(self):
+        """İnsansıda şampiyon puanla seçilir; metre dönüm noktası yine en uzağa gideninkidir."""
+        s, _, _ = self.session("insansi")
+        dist, price = np.zeros(POP), np.zeros(POP)
+        dist[3], price[3], dist[5] = 12.0, 11.0, 4.0
+        s.finish_generation(np.stack([dist, np.zeros(POP), price, np.zeros(POP)], axis=1))
+        self.assertEqual((s.pop.history[-1]["best"], s.pop.history[-1]["far"]), (4.0, 12.0))
+        said = [m for _, m, _ in s.chron.items]
+        self.assertIn("İlk kez 10 metre aşıldı!", said)
+
+    def test_the_fall_shows_in_the_contact_lane(self):
+        plan = PLANS["insansi"]
+        w = World(plan, brain_layout(plan).random(12, np.random.default_rng(1)), min_h=0)
+        tape = SpikeTape(w)
+        while not w.done:
+            w.step()
+            tape.record(w)
+        lethal = [k for k, i in enumerate(w.sensor_parts) if plan.parts[i].lethal]
+        self.assertTrue(tape.steps[-1][3][:, lethal].any())
+
     def test_counter_matches_raster(self):
         s, w, truth = self.session("tirtil")
         s.speed_i = 3
@@ -205,8 +269,8 @@ class Pieces(unittest.TestCase):
             w = World(plan, brain_layout(plan).random(6, np.random.default_rng(4)))
             tape, n_in, landed = SpikeTape(w), w.brains.n_in, 0
             for _ in range(120):
-                live = w.alive.copy()
                 w.step()
+                live = w.alive.copy()               # düşenin şeridi beynin duyduğunu değil çarpma anını gösterir
                 tape.record(w)
                 fired = w.brains.spikes[:, live, n_in - w.ns:n_in].any(axis=0)
                 np.testing.assert_array_equal(tape.steps[-1][3][live], fired)

@@ -100,6 +100,26 @@ class Çip(unittest.TestCase):
             self.assertGreater((s[tik - 1, c] * fan).sum(), 0)
             self.assertEqual(b.stats(c)["synops"], (s[:tik - 1, c].sum(axis=0) * fan).sum())
 
+    def test_ölünce_durum_donar(self):
+        rng = np.random.default_rng(3)
+        L = brain_layout(PLANS["insansi"])
+        g, x = L.random(4, rng), rng.random((40, 4, L.n_in)) * 0.6
+        b, tek = B.Brains(L, g), B.Brains(L, g[1])
+        durum = ("v_in", "u", "v_int", "ref", "trace", "out", "n_spikes", "n_body", "n_synops", "n_ticks")
+        for k in range(40):
+            b(x[k], np.array([True, k < 15, True, k < 25]))
+            if k < 15:
+                tek(x[k, 1:2])
+            else:
+                self.assertFalse(b.spikes[:, 1].any())
+            for ad in durum:                         # ölen, yalnız koşup o adımda duran beyinle aynı kalır
+                np.testing.assert_array_equal(getattr(b, ad)[1], getattr(tek, ad)[0], ad)
+        hepsi = B.Brains(L, g)
+        for k in range(40):
+            hepsi(x[k])
+        for ad in durum:                             # yaşayanlar başkasının ölümünden etkilenmez
+            np.testing.assert_array_equal(getattr(b, ad)[[0, 2]], getattr(hepsi, ad)[[0, 2]], ad)
+
     def test_başvuru_nöronuyla_aynı(self):
         """Toplu kod, denklemi tek tek nöron ve sinaps üzerinden işleyen yalın kodla bit bit aynıdır."""
         L, b, s = koştur("kanguru", P=1, steps=25)

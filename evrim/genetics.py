@@ -89,13 +89,15 @@ class Population:
         merit = fit if old is None or not memory else memory * old + (1.0 - memory) * fit
         order = np.argsort(-merit, kind="stable")
         by_score = self.task.by_score
-        b = int(np.argmax(fit)) if by_score else np.lexsort((price, -dist))[0]
+        far = np.lexsort((price, -dist))[0]          # en uzağa giden; by_score ise şampiyon başkası olabilir
+        b = int(np.argmax(fit)) if by_score else far
         self.history.append({
             "gen": self.gen, "best": float(dist[b]), "mean": float(np.mean(dist)),
             "median": float(np.median(dist)), "q90": float(np.quantile(dist, 0.9)),
             "rate": float(np.mean(rate)), "price": float(np.mean(price)),
             "lineages": len(np.unique(self.lineage)), "survivors": survivors,
             "top_name": self.name(b), "top_hue": float(self.hue(b)), "support": self.support,
+            "far": float(dist[far]), "far_name": self.name(far),
         })
         be = self.best_ever
         if by_score:
@@ -192,6 +194,9 @@ class Population:
         if d["genomes"].shape[0] != POP or not layout.valid(d["genomes"]) or (be.size and not layout.valid(be)):
             raise ValueError("kayıt bu beyin düzeniyle uyumsuz")
         meta = json.loads(str(d["meta"]))
+        if any(d[k].shape != (POP,) for k in ("sigma", "lineage", "drift", "uid", "base_hue")) \
+                or len(meta["surnames"]) != POP or (meta["best_ever"] and not be.size):
+            raise ValueError("kayıt eksik")
         p = cls(layout)
         p.genomes, p.lineage, p.drift, p.uid = d["genomes"], d["lineage"], d["drift"], d["uid"]
         p.base_hue, p.sigma = d["base_hue"], d["sigma"]
@@ -211,13 +216,26 @@ def _check(layout, d):
 
 
 def set_aside(path):
-    """Kullanılamayan kaydı silmeden boş bir ada taşır; yeni yolu döner."""
+    """Kullanılamayan kaydı silmeden boş bir ada taşır; yeni yolu döner.
+
+    Aynı anda başka bir oyun da kayıt ayırıyor olabilir. Ad bu yüzden önce boş bir dosyayla tutulur
+    (O_EXCL: iki süreçten yalnız biri açabilir), kayıt sonra onun yerine konur; başkasının yedeği
+    hiçbir sistemde ezilmez."""
     root, ext = os.path.splitext(path)
     k = 1
-    while os.path.exists(f"{root}-eski-{k}{ext}"):
-        k += 1
-    os.rename(path, f"{root}-eski-{k}{ext}")
-    return f"{root}-eski-{k}{ext}"
+    while True:
+        new = f"{root}-eski-{k}{ext}"
+        try:
+            os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            k += 1
+    try:
+        os.replace(path, new)
+    except OSError:
+        os.unlink(new)
+        raise
+    return new
 
 
 def peek(layout, path):

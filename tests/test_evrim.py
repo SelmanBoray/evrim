@@ -1,5 +1,6 @@
 """Genom geçerliliği, ayna düzeni, kayıt, kural kimliği ve bit bit aynı tekrar."""
 import copy
+import inspect
 import os
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ import numpy as np
 from evrim import brain, rules, sim
 from evrim.bodies import ORDER, PLANS
 from evrim.brain import Brains
-from evrim.genetics import POP, Population, peek
+from evrim.genetics import POP, Population, peek, set_aside
 from evrim.parallel import Evaluator, _eval_chunk
 from evrim.sim import Terrain, World, brain_layout
 
@@ -102,6 +103,28 @@ class Kayıt(unittest.TestCase):
                 Population.load(brain_layout(PLANS["raptor"]), path)
 
 
+    def test_yedek_başka_oyunun_yedeğini_ezmez(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, bir, iki = (os.path.join(d, ad) for ad in ("a.npz", "a-eski-1.npz", "a-eski-2.npz"))
+            with open(path, "w") as f:
+                f.write("benim")
+            aç = os.open
+
+            def önce_öteki(ad, *a):                  # öteki oyun, tam ad seçilirken aynı adı alır
+                if ad == bir and not os.path.exists(bir):
+                    with open(bir, "w") as f:
+                        f.write("onun")
+                return aç(ad, *a)
+            with mock.patch.object(os, "open", önce_öteki):
+                self.assertEqual(set_aside(path), iki)
+            for ad, yazı in ((bir, "onun"), (iki, "benim")):
+                with open(ad) as f:
+                    self.assertEqual(f.read(), yazı)
+            with self.assertRaises(OSError):         # taşınacak kayıt yok: boş yedek kalmaz
+                set_aside(path)
+            self.assertEqual(sorted(os.listdir(d)), ["a-eski-1.npz", "a-eski-2.npz"])
+
+
 class Kurallar(unittest.TestCase):
     def kimlik(self, plan=PLANS["kanguru"]):
         return rules.fingerprint(plan)
@@ -178,6 +201,27 @@ class Kurallar(unittest.TestCase):
                 self.assertNotEqual(self.kimlik(insan), önce)
                 self.assertEqual(self.kimlik(), öteki)
         self.assertEqual(self.kimlik(insan), önce)
+
+    def test_geç_ya_da_desteksiz_işleyen_puan_kimliktedir(self):
+        insan, W = PLANS["insansi"], sim.Walk
+        önce, bedel = self.kimlik(insan), W.price
+        with mock.patch.object(W, "price", lambda t, w: bedel(t, w) + (w.support == 0)):
+            self.assertNotEqual(self.kimlik(insan), önce)
+
+        class Geç(W):
+            def price(self, w):
+                return super().price(w) + (w.tally["süre"] > 14)
+        self.assertNotEqual(rules.fingerprint(insan, Geç()), önce)
+        kaynak = inspect.getsource
+        with mock.patch.object(inspect, "getsource", lambda c: kaynak(c).replace("        T = w.tally\n", "        # not\n\n        T = w.tally   # not\n")):
+            self.assertEqual(self.kimlik(insan), önce)               # yorum ve boşluk kural değildir
+
+    def test_geçerli_yükseklik_kimliktedir(self):
+        insan = copy.deepcopy(PLANS["insansi"])
+        önce = self.kimlik(insan)
+        insan.min_h -= 0.1                           # Walk kendi yüksekliğini koyar: plandaki hiç kullanılmaz
+        self.assertEqual(self.kimlik(insan), önce)
+        self.assertNotEqual(rules.fingerprint(insan, "mesafe"), rules.fingerprint(PLANS["insansi"], "mesafe"))
 
     def test_seçim_ayarı_ve_yeni_görev_kaydı_geçersiz_kılmaz(self):
         önce = [self.kimlik(PLANS[k]) for k in ORDER]

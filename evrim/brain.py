@@ -257,6 +257,7 @@ class Brains:
             self.ref_len[sl] = REFRACTORY[name]
             for src, ps in pre:
                 exp[sl, ps] = EXP[src].get(name, exp[sl, ps]) if src in EXP else 0
+        self.exp = exp                                   # J = w · 2^exp; çipteki e = exp - 7
         self._charge = (W << exp).transpose(0, 2, 1).astype(np.int32)   # J: (P, kaynak, hedef)
 
         mant = np.where(L.bmap >= 0, pad[:, L.bmap], 0).astype(np.int64)
@@ -285,44 +286,53 @@ class Brains:
         self.n_ticks = np.zeros(P, np.int64)
 
     def __call__(self, x, alive=None):
-        """x: (P, n_in) algı şiddetleri, 0..1. Bir kontrol adımı kadar tik koşar."""
+        """x: (P, n_in) algı şiddetleri, 0..1. Bir kontrol adımı kadar tik koşar.
+
+        alive: (P,) maskesi. Ölenin bütün durumu son yaşadığı adımdaki hâliyle donar: hesaba yalnız
+        yaşayanların satırları girer."""
         ni, nh = self.n_in, self.n_hid
         T = ticks_between(self.step_no)
         self.step_no += 1
         live = np.ones(self.P, bool) if alive is None else np.asarray(alive, bool)
-        drive = np.rint(np.clip(x, 0.0, 1.0) * (THETA // IN_DIV)).astype(np.int64)
-        raster = np.zeros((T, self.P, self.layout.n), np.uint8)
+        full = bool(live.all())
+        rows = slice(None) if full else np.flatnonzero(live)
+        v_in, u, v, ref, bias = (a[rows] for a in (self.v_in, self.u, self.v_int, self.ref, self.bias))
+        drive = np.rint(np.clip(x[rows], 0.0, 1.0) * (THETA // IN_DIV)).astype(np.int64)
+        raster = np.zeros((T, len(u), self.layout.n), np.uint8)
         n_pre = ni + nh
-        dead = ~live
-        any_dead = dead.any()
+        c, pre = self._events
+        if not full:                                     # ölenin yoldaki atımları düşer, kalanlar yeni satırına
+            on = live[c]
+            c, pre = (np.cumsum(live) - 1)[c[on]], pre[on]
         for t in range(T):
             # kodlayıcı: algı birikir, eşiği her aşışında bir atım (artan saklanır)
-            self.v_in += drive
-            f_in = self.v_in >= THETA
-            self.v_in -= f_in * THETA
+            v_in += drive
+            f_in = v_in >= THETA
+            v_in -= f_in * THETA
 
-            u = _decay(self.u, self.keep_u)
-            c, pre = self._events
+            u = _decay(u, self.keep_u)
             if c.size:                                   # yalnız atan nöronların sinapsları işlenir
                 first = np.flatnonzero(np.concatenate([_TRUE, c[1:] != c[:-1]]))
-                u[c[first]] += np.add.reduceat(self._charge[c, pre], first, axis=0)
+                u[c[first]] += np.add.reduceat(self._charge[c if full else rows[c], pre], first, axis=0)
             u = ((u + 2 ** 23) & (2 ** 24 - 1)) - 2 ** 23        # 24 bitte başa sarar
-            v = _decay(self.v_int, self.keep_v)
+            v = _decay(v, self.keep_v)
             v += u
-            v += self.bias
+            v += bias
             np.minimum(v, V_MAX, out=v)
             np.maximum(v, -V_MAX, out=v)
-            v *= self.ref == 0                           # dinlenen nöron sıfırda tutulur
+            v *= ref == 0                           # dinlenen nöron sıfırda tutulur
             f = v > THETA
             v *= ~f
-            self.ref = np.maximum(self.ref - 1, 0) + f * self.ref_len
-            self.u, self.v_int = u, v
+            ref = np.maximum(ref - 1, 0) + f * self.ref_len
 
             s = raster[t]
             s[:, :ni], s[:, ni:] = f_in, f
-            if any_dead:
-                s[dead] = 0
-            self._events = np.nonzero(s[:, :n_pre])
+            c, pre = np.nonzero(s[:, :n_pre])
+        self.v_in[rows], self.u[rows], self.v_int[rows], self.ref[rows] = v_in, u, v, ref
+        self._events = (c if full else rows[c], pre)
+        if not full:                                     # ölenlerin satırları dökümde boştur
+            packed, raster = raster, np.zeros((T, self.P, self.layout.n), np.uint8)
+            raster[:, rows] = packed
         self.spikes = raster
         count = raster.sum(axis=0, dtype=np.int64)
         self.n_spikes += count.sum(axis=1)
@@ -333,7 +343,7 @@ class Brains:
         self.n_synops += (count * self.fan_out).sum(axis=1) - self._due
         self.n_ticks += T * live
         # çözücü: motor atım sıklığı / F0 izi, 1 = dinlenme
-        self.trace += TRACE * (count[:, n_pre:] * (OUT_DIV / T) - self.trace)
+        self.trace[rows] += TRACE * (count[rows, n_pre:] * (OUT_DIV / T) - self.trace[rows])
         self.out = np.clip(self.trace - 1.0, -1.0, 1.0)
         return self.out
 

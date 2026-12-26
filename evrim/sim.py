@@ -437,9 +437,11 @@ class World:
         self.contacts[c, k] = max(0, self.contacts[c, k] - 1)
 
     def _lethal(self, arb, space, data):
-        c, _ = self._body_shape(arb).owner
+        c, k = self._body_shape(arb).owner
         if self.alive[c]:
             self._pending.add(c)
+            if k >= 0:                    # beyin bunu duymaz (yaratık bu adımda düşer), ekrandaki şerit gösterir
+                self.contacts[c, k] += 1
 
     # ── durum ──
     @property
