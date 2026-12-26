@@ -1,0 +1,33 @@
+[package]
+name = "evrim-app"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "evrim"
+path = "src/main.rs"
+
+[features]
+default = []
+# Sahte motor: yalnız ekranı geliştirmek ve ölçmek için; dağıtılan derlemede kapalıdır.
+demo = ["dep:roxmltree"]
+# Doğal Wayland penceresi (wayland geliştirme paketi ister); kapalıyken XWayland.
+wayland = ["bevy/wayland"]
+
+[dependencies]
+evrim-kontrat = { path = "../kontrat" }
+bytemuck = "1"
+ab_glyph = "0.2"
+roxmltree = { version = "0.21", optional = true }
+
+[dependencies.bevy]
+version = "0.20.1"
+default-features = false
+features = [
+    "std", "async_executor", "multi_threaded", "bevy_log", "bevy_asset", "bevy_state",
+    "bevy_window", "bevy_winit", "x11", "keyboard", "mouse",
+    "bevy_color", "bevy_image", "bevy_mesh", "bevy_shader", "bevy_material", "bevy_camera", "bevy_light",
+    "bevy_render", "bevy_core_pipeline", "bevy_anti_alias", "bevy_post_process", "bevy_pbr",
+    "bevy_text", "bevy_ui", "bevy_ui_render", "bevy_input_focus", "bevy_picking", "ui_picking", "bevy_ui_widgets",
+    "png", "ktx2", "zstd_rust", "tonemapping_luts", "smaa_luts",
+]
