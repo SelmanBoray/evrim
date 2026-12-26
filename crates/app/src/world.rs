@@ -14,12 +14,17 @@ impl Material for SkyMat { fn fragment_shader() -> ShaderRef { "embedded://evrim
 #[derive(ShaderType, Clone, Copy)]
 pub struct Track { record: f32, half: f32, lane: f32, detail: f32 }
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
-pub struct GroundExt { #[uniform(100)] track: Track, #[texture(101)] #[sampler(102)] digits: Handle<Image> }
+pub struct GroundExt { #[uniform(100)] track: Track, #[texture(101)] #[sampler(102)] digits: Handle<Image>, #[storage(103, read_only)] herd: Handle<bevy::render::storage::ShaderBuffer> }
 impl MaterialExtension for GroundExt { fn fragment_shader() -> ShaderRef { "embedded://evrim/golge/zemin.wesl".into() } }
 type GroundMat = ExtendedMaterial<StandardMaterial, GroundExt>;
 
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
-pub struct GrassExt { #[uniform(100)] reach: Vec4 }
+pub struct GrassExt { #[uniform(100)] reach: Vec4, #[texture(101, sample_type = "float", filterable = false, visibility(vertex))] land: Handle<Image>, #[uniform(102)] relief: Vec4 }
+fn land(w: usize, h: usize, v: &[f32]) -> Image {
+    let mut i = Image::new(Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 }, TextureDimension::D2, v.iter().flat_map(|x| x.to_le_bytes()).collect(), TextureFormat::R32Float, RenderAssetUsages::RENDER_WORLD);
+    i.sampler = ImageSampler::nearest();
+    i
+}
 impl MaterialExtension for GrassExt {
     fn vertex_shader() -> ShaderRef { "embedded://evrim/golge/ot.wesl".into() }
     fn fragment_shader() -> ShaderRef { "embedded://evrim/golge/ot.wesl".into() }
@@ -79,12 +84,12 @@ fn hill(x: f32, z: f32) -> f32 {
     let k = (d / 260.0).min(1.6);
     k * k * (7.0 + 17.0 * (noise(Vec3::new(x * 0.0042, 0.3, z * 0.0042)) + 0.35 * noise(Vec3::new(x * 0.013, 5.0, z * 0.013)))) + 0.25 * noise(Vec3::new(x * 0.06, 9.0, z * 0.06)) * (d / 20.0).min(1.0)
 }
-fn grid(xs: &[f32], zs: &[f32], h: impl Fn(f32, f32) -> f32, hole: Option<Rect>) -> Mesh {
+fn grid(xs: &[f32], zs: &[f32], h: impl Fn(f32, f32) -> f32, hole: Option<Rect>, tone: impl Fn(f32, f32) -> f32) -> Mesh {
     let mut k = Kit::default();
     for &z in zs { for &x in xs {
-        let e = 0.5;
+        let e = 0.09;
         let n = Vec3::new(h(x - e, z) - h(x + e, z), 2.0 * e, h(x, z - e) - h(x, z + e)).normalize();
-        k.v(Vec3::new(x, h(x, z), z), n, Vec3::ONE, Vec2::ZERO);
+        k.v(Vec3::new(x, h(x, z), z), n, Vec3::splat(tone(x, z)), Vec2::ZERO);
     } }
     let w = xs.len() as u32;
     for j in 0..zs.len() as u32 - 1 { for i in 0..w - 1 {
@@ -178,7 +183,7 @@ fn digit_strip() -> Image {
 pub struct EnvMaps { pub diffuse: Handle<Image>, pub specular: Handle<Image> }
 
 const CHUNK: f32 = 9.0;
-fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut sky_m: ResMut<Assets<SkyMat>>, mut ground_m: ResMut<Assets<GroundMat>>, mut grass_m: ResMut<Assets<GrassMat>>, mut std_m: ResMut<Assets<StandardMaterial>>) {
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut sky_m: ResMut<Assets<SkyMat>>, mut ground_m: ResMut<Assets<GroundMat>>, mut grass_m: ResMut<Assets<GrassMat>>, mut std_m: ResMut<Assets<StandardMaterial>>, herd: Res<crate::herd::HerdGpu>) {
     commands.insert_resource(EnvMaps { diffuse: images.add(cube(8, 1, |_| 1.0)), specular: images.add(cube(32, 6, |m| [0.02, 0.12, 0.28, 0.5, 0.8, 1.0][m as usize])) });
     commands.spawn((Sun, DirectionalLight { color: Color::srgb(1.0, 0.885, 0.72), illuminance: 12500.0, shadow_maps_enabled: true, ..default() }, Transform::default().looking_to(-sun_dir(), Vec3::Y), cascades(Quality::High)));
     let sky = sky_m.add(SkyMat { sun: sun_dir().extend(1.0) });
@@ -186,13 +191,13 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut images: R
     if let Some(Indices::U32(i)) = dome.indices_mut() { for t in i.chunks_mut(3) { t.swap(0, 1); } }
     commands.spawn((SkyDome, Mesh3d(meshes.add(dome)), MeshMaterial3d(sky.clone()), Transform::from_scale(Vec3::splat(2600.0)), NoFrustumCulling, NotShadowCaster));
 
-    let ground = ground_m.add(GroundMat { base: StandardMaterial { perceptual_roughness: 0.95, reflectance: 0.2, ..default() }, extension: GroundExt { track: Track { record: 0.0, half: TRACK_HALF, lane: LANE, detail: 1.0 }, digits: images.add(digit_strip()) } });
+    let ground = ground_m.add(GroundMat { base: StandardMaterial { perceptual_roughness: 0.95, reflectance: 0.2, ..default() }, extension: GroundExt { track: Track { record: 0.0, half: TRACK_HALF, lane: LANE, detail: 1.0 }, digits: images.add(digit_strip()), herd: herd.data.clone() } });
     // Tepeler: merkezden uzaklaştıkça seyrelen ızgara; ortası pist için delik.
     let spread = |c: f32, half: f32| -> Vec<f32> { let mut v = vec![]; let mut d = 0.0; let mut s = 6.0; while d < 1700.0 { d += s; s *= 1.075; v.push(d); } let mut a: Vec<f32> = v.iter().rev().map(|d| c - half - d).collect(); a.extend(lin(c - half, c + half, 24)); a.extend(v.iter().map(|d| c + half + d)); a };
     let (xs, zs) = (spread((X0 + X1) * 0.5, (X1 - X0) * 0.5), spread(0.0, TRACK_HALF + 6.0));
     let hole = Rect::new(X0, -TRACK_HALF - 6.0, X1, TRACK_HALF + 6.0);
-    commands.spawn((Mesh3d(meshes.add(grid(&xs, &zs, hill, Some(hole)))), MeshMaterial3d(ground.clone()), NotShadowCaster));
-    let flat = meshes.add(grid(&lin(X0, X1, 24), &lin(-TRACK_HALF - 6.0, TRACK_HALF + 6.0, 24), |_, _| 0.0, None));
+    commands.spawn((Mesh3d(meshes.add(grid(&xs, &zs, hill, Some(hole), |_, _| 0.5))), MeshMaterial3d(ground.clone()), NotShadowCaster));
+    let flat = meshes.add(grid(&lin(X0, X1, 24), &lin(-TRACK_HALF - 6.0, TRACK_HALF + 6.0, 24), |_, _| 0.0, None, |_, _| 0.5));
     commands.spawn((TrackMesh, Mesh3d(flat.clone()), MeshMaterial3d(ground.clone()), NotShadowCaster));
 
     // Kavaklar: iki yanda sıra, uzakta kümeler. Kayalar.
@@ -204,13 +209,37 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut images: R
         let w = h * 0.085 * (1.0 + 0.25 * noise(o));
         k.lathe(o, &[(h * 0.10, w * 0.25), (h * 0.18, w * 0.85), (h * 0.26, w * 1.0), (h * 0.34, w * 1.1), (h * 0.43, w * 1.02), (h * 0.52, w), (h * 0.61, w * 0.86), (h * 0.70, w * 0.78), (h * 0.79, w * 0.56), (h * 0.88, w * 0.36), (h, 0.02)], 13, |t| leaf0.lerp(leaf1, t * 0.75), 0.55);
     };
-    for i in 0..64 {
-        let x = -120.0 + i as f32 * 7.2;
-        for (s, off) in [(-1.0f32, 34.0), (1.0, 46.0)] {
-            if noise(Vec3::new(x * 0.021, s * 3.0, 1.0)) < -0.18 { continue; }
-            let j = noise(Vec3::new(x * 1.7, s, 4.0));
-            tree(&mut k, x + j * 1.6, s * (TRACK_HALF + off + j * 1.5), 13.0 + 5.0 * noise(Vec3::new(x * 0.9, s * 7.0, 2.0)));
+    // Yuvarlak taçlı ağaç ve çalı: kavakların arasında, tepelere doğru küçülerek seyrelir.
+    let round = |k: &mut Kit, x: f32, z: f32, r: f32, bush: bool| {
+        let o = Vec3::new(x, hill(x, z) - 0.15, z);
+        let (c0, c1) = (hex(0x34431F), hex(if bush { 0x8A8648 } else { 0x7C8440 }));
+        let base = if bush { 0.0 } else { r * 0.9 };
+        if !bush { k.lathe(o, &[(0.0, r * 0.13), (base + r * 0.5, r * 0.08)], 5, |_| bark, 0.0); }
+        for j in 0..if bush { 2 } else { 4 } {
+            let a = j as f32 * 2.4 + x;
+            let q = o + Vec3::new(a.cos(), 0.0, a.sin()) * r * 0.42 + Vec3::Y * (base + r * 0.22 * noise(Vec3::new(a, x, z)));
+            let s = r * (0.72 + 0.2 * noise(Vec3::new(a * 3.0, z, 1.0)));
+            k.lathe(q, &[(0.0, s * 0.35), (s * 0.28, s * 0.86), (s * 0.62, s), (s * 1.0, s * 0.82), (s * 1.32, s * 0.45), (s * 1.48, 0.02)], 8, |t| c0.lerp(c1, t), 0.6);
         }
+    };
+    let rn = |a: f32, b: f32| noise(Vec3::new(a * 1.73, b * 5.1, a * 0.37 + b));
+    // Kavak koruları: tek sıra yerine değişen uzaklıkta kümeler; aralar açık kalır.
+    for i in 0..34 {
+        let a = i as f32;
+        let s = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let (cx, cz) = (-70.0 + a * 11.5 + 9.0 * rn(a, 1.0), s * (TRACK_HALF + 30.0 + 95.0 * rn(a, 2.0).abs().powf(1.3)));
+        for j in 0..(2 + ((rn(a, 3.0) + 1.0) * 2.6) as i32) {
+            let b = a * 7.0 + j as f32;
+            tree(&mut k, cx + 7.0 * rn(b, 4.0), cz + s * 6.0 * rn(b, 5.0).abs(), 12.0 + 7.0 * rn(b, 6.0));
+        }
+    }
+    for i in 0..170 {
+        let a = i as f32;
+        let s = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let d = 16.0 + 210.0 * (i as f32 / 170.0).powf(1.5);
+        let (x, z) = (100.0 + 210.0 * rn(a, 7.0) * 1.3, s * (TRACK_HALF + d + 10.0 * rn(a, 8.0)));
+        let bush = i % 3 != 0;
+        round(&mut k, x, z, if bush { 0.7 + 0.8 * rn(a, 9.0).abs() } else { 2.4 + 1.3 * rn(a, 9.0) }, bush);
     }
     for i in 0..26 { let a = i as f32; let (x, z) = (-70.0 - 55.0 * noise(Vec3::new(a * 1.3, 0.0, 0.5)).abs(), 150.0 * noise(Vec3::new(a * 2.1, 3.0, 0.2))); tree(&mut k, x, z, 11.0 + 5.0 * noise(Vec3::splat(a * 0.77))); }
     for i in 0..70 {
@@ -224,12 +253,15 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut images: R
     commands.spawn((Mesh3d(meshes.add(k.mesh())), MeshMaterial3d(prop.clone())));
 
     // Ot: tek küme ağı, kamera çevresinde döşenir.
-    let grass = grass_m.add(GrassMat { base: StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.15, cull_mode: None, double_sided: true, ..default() }, extension: GrassExt { reach: Vec4::splat(34.0) } });
+    let grass = grass_m.add(GrassMat { base: StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.15, cull_mode: None, double_sided: true, ..default() }, extension: GrassExt { reach: Vec4::splat(34.0), land: images.add(land(1, 1, &[0.0])), relief: Vec4::ZERO } });
     let mut k = Kit::default();
     let mut rnd = { let mut s = 91u32; move || { s = s.wrapping_mul(1664525).wrapping_add(1013904223); (s >> 8) as f32 / 16777216.0 } };
-    for _ in 0..430 {
-        let r = Vec2::new(rnd() * CHUNK, rnd() * CHUNK);
-        let tall = 0.030 + 0.11 * rnd() * rnd() * rnd();
+    let mut nest = Vec2::ZERO;
+    for t in 0..620 {
+        // Her yedi öbekten altısı bir ocağın çevresinde toplanır.
+        if t % 7 == 0 { nest = Vec2::new(rnd() * CHUNK, rnd() * CHUNK); }
+        let r = (nest + Vec2::new(rnd() - 0.5, rnd() - 0.5) * 0.9 * rnd()).clamp(Vec2::ZERO, Vec2::splat(CHUNK));
+        let tall = 0.028 + 0.13 * rnd() * rnd() * rnd();
         let tone = hex(0x66682F).lerp(hex(0xAE9658), rnd());
         for _ in 0..6 {
             let a = rnd() * 6.283;
@@ -264,13 +296,13 @@ fn follow(cam: Query<&Transform, With<Camera3d>>, mut dome: Query<&mut Transform
 }
 
 /// Engebeli zemin: her kulvar, fiziğin y=0 çevresindeki şeridini gösterir (yaratıklar ayrı dünyalarda koşar).
-fn terrain(mut commands: Commands, sim: Res<Sim>, mut w: ResMut<WorldRes>, mut meshes: ResMut<Assets<Mesh>>, mut track: Query<&mut Mesh3d, With<TrackMesh>>, blocks: Query<Entity, With<Block>>) {
+fn terrain(mut commands: Commands, sim: Res<Sim>, mut w: ResMut<WorldRes>, mut meshes: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut grass: ResMut<Assets<GrassMat>>, mut track: Query<&mut Mesh3d, With<TrackMesh>>, blocks: Query<Entity, With<Block>>) {
     if w.rev == sim.ground_rev { return; }
     w.rev = sim.ground_rev;
     for e in &blocks { commands.entity(e).despawn(); }
     let g = sim.ground.clone();
     let Ok(mut m) = track.single_mut() else { return };
-    if g.heights.is_empty() { m.0 = w.flat.clone(); } else {
+    if g.heights.is_empty() { m.0 = w.flat.clone(); if let Some(mut k) = grass.get_mut(&w.grass) { k.extension.land = images.add(land(1, 1, &[0.0])); } } else {
         let end = g.origin[0] + g.step * (g.nx - 1) as f32;
         let mut xs = lin(X0, g.origin[0] - 1.0, 4);
         xs.extend(lin(g.origin[0], end.min(X1 - 2.0), ((end - g.origin[0]) / g.step.max(0.12)) as usize));
@@ -283,7 +315,14 @@ fn terrain(mut commands: Commands, sim: Res<Sim>, mut w: ResMut<WorldRes>, mut m
             let edge = ((half - 1.0 - z.abs()) / 3.0).clamp(0.0, 1.0) * ((x - g.origin[0]) / 1.0).clamp(0.0, 1.0) * ((end - x) / 1.0).clamp(0.0, 1.0);
             sample(&g, x, if stacked { y - (y / LANE).round() * LANE } else { y }) * edge
         };
-        m.0 = meshes.add(grid(&xs, &zs, h, None));
+        // Çevre ortalamasından farkı: çukur eksi, tümsek artı.
+        let tone = |x: f32, z: f32| {
+            let c = h(x, z);
+            let m = |r: f32| (h(x + r, z) + h(x - r, z) + h(x, z + r) + h(x, z - r)) * 0.25;
+            0.5 + (((c - m(0.22)) * 30.0 + (c - m(0.5)) * 16.0).clamp(-1.0, 1.0)) * 0.5
+        };
+        m.0 = meshes.add(grid(&xs, &zs, h, None, tone));
+        if let Some(mut k) = grass.get_mut(&w.grass) { k.extension.land = images.add(land(g.nx, g.ny, &g.heights)); k.extension.relief = Vec4::new(g.origin[0], g.origin[1], 1.0 / g.step, if stacked { LANE } else { 0.0 }); }
     }
     if g.blocks.is_empty() { return; }
     let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));

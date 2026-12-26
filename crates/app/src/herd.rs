@@ -1,11 +1,11 @@
-//! Sürü: bütün yaratıklar tek ağ + tek malzeme; pozlar kare başına tek tampona yazılır (96 yaratıkta ~50 KB).
+//! Sürü: bütün yaratıklar tek ağ + tek malzeme; pozlar kare başına tek tampona yazılır (128 yaratıkta ~90 KB).
 //! Deri giydirme köşe gölgelendiricisinde olur; uzaktakiler kaba ağ kullanır.
 use crate::{looks, sim::*, skin, state::*};
 use bevy::{asset::embedded_asset, camera::{primitives::Aabb, visibility::NoAutoAabb}, mesh::MeshTag, pbr::{ExtendedMaterial, MaterialExtension}, prelude::*, render::{render_resource::AsBindGroup, storage::ShaderBuffer}, shader::ShaderRef, tasks::{AsyncComputeTaskPool, Task, block_on, poll_once}};
 use evrim_kontrat::*;
 
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
-pub struct SkinExt { #[storage(100, read_only)] pub data: Handle<ShaderBuffer> }
+pub struct SkinExt { #[storage(100, read_only)] pub data: Handle<ShaderBuffer>, #[texture(101, dimension = "2d_array")] #[sampler(102)] pub maps: Handle<Image> }
 const SKIN: &str = "embedded://evrim/golge/deri.wesl";
 impl MaterialExtension for SkinExt {
     fn vertex_shader() -> ShaderRef { SKIN.into() }
@@ -15,46 +15,70 @@ impl MaterialExtension for SkinExt {
 pub type SkinMaterial = ExtendedMaterial<StandardMaterial, SkinExt>;
 
 /// Bir bedenin hazır ağları; üretim arka planda.
-enum Slot { Empty, Work(Task<Vec<skin::Raw>>), Ready([Handle<Mesh>; skin::LODS]) }
+/// İnsanda birden çok kişi vardır; ötekilerde tek deri.
+enum Slot { Empty, Work(Task<(Vec<Vec<skin::Raw>>, Option<Image>)>), Ready(Vec<[Handle<Mesh>; skin::LODS]>) }
 #[derive(Resource)]
-pub struct Skins { slots: Vec<Slot>, pub inv: Vec<Vec<(Vec3, Quat)>>, half: Vec<Vec3> }
+pub struct Skins { slots: Vec<Slot>, pub inv: Vec<Vec<(Vec3, Quat)>>, half: Vec<Vec3>, balls: Vec<Vec<[f32; 4]>> }
 #[derive(Resource)]
-struct HerdGpu { data: Handle<ShaderBuffer>, mat: Handle<SkinMaterial>, scratch: Vec<[f32; 4]> }
+pub struct HerdGpu { pub data: Handle<ShaderBuffer>, mat: Handle<SkinMaterial>, scratch: Vec<[f32; 4]> }
 #[derive(Component)]
-pub struct Beast { pub i: usize, lod: usize, body: usize, hid: bool }
+pub struct Beast { pub i: usize, lod: usize, body: usize, who: usize, hid: bool }
+/// Yaratık numarasından değişmez karışık sayı: kişi, saç ve ten seçimi.
+fn mix(id: u64) -> u64 { let x = (id ^ 0x9E37_79B9).wrapping_mul(0xBF58_476D_1CE4_E5B9); x ^ (x >> 29) }
 
 pub struct HerdPlugin;
 impl Plugin for HerdPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "golge/deri.wesl");
-        app.add_plugins(MaterialPlugin::<SkinMaterial>::default()).add_systems(Startup, setup).add_systems(Update, (bake, update).chain().in_set(Step::Scene));
+        app.add_plugins(MaterialPlugin::<SkinMaterial>::default()).add_systems(PreStartup, setup).add_systems(Update, (bake, update).chain().in_set(Step::Scene));
     }
 }
 impl Skins {
     pub fn ready(&self, b: usize) -> bool { matches!(self.slots.get(b), Some(Slot::Ready(_))) }
 }
 
-fn setup(mut commands: Commands, sim: Res<Sim>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut mats: ResMut<Assets<SkinMaterial>>) {
+fn setup(mut commands: Commands, sim: Res<Sim>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut mats: ResMut<Assets<SkinMaterial>>, mut images: ResMut<Assets<Image>>) {
     let data = buffers.add(ShaderBuffer::from(vec![[0.0f32; 4]; 4]));
-    let mat = mats.add(ExtendedMaterial { base: StandardMaterial { base_color: Color::WHITE, reflectance: 0.35, ..default() }, extension: SkinExt { data: data.clone() } });
+    let mat = mats.add(ExtendedMaterial { base: StandardMaterial { base_color: Color::WHITE, reflectance: 0.35, cull_mode: None, ..default() }, extension: SkinExt { data: data.clone(), maps: images.add(blank()) } });
     commands.insert_resource(HerdGpu { data, mat, scratch: vec![] });
     let inv = sim.bodies.iter().map(|b| b.parts.iter().map(|p| (Vec3::from(p.rest.pos), Quat::from_xyzw(p.rest.quat[1], p.rest.quat[2], p.rest.quat[3], p.rest.quat[0]).inverse())).collect()).collect();
     let half = sim.bodies.iter().map(|b| {
         let r = Vec3::from(b.parts[0].rest.pos);
         Vec3::splat(b.parts.iter().map(|p| Vec3::from(p.rest.pos).distance(r)).fold(0.0, f32::max) + 0.45)
     }).collect();
-    commands.insert_resource(Skins { slots: sim.bodies.iter().map(|_| Slot::Empty).collect(), inv, half });
+    // Zemine düşen temas gölgesi için parça başına küre: dinlenme duruşunda merkez ve yarıçap.
+    let balls = sim.bodies.iter().map(|b| b.parts.iter().map(|p| {
+        let (mut c, mut r, mut k) = (Vec3::ZERO, 0.0f32, 0.0);
+        for (s, q) in &p.shapes { let v = match *s { Shape::Sphere { r } => r, Shape::Capsule { r, half } | Shape::Cylinder { r, half } => r + half * 0.45, Shape::Ellipsoid { radii: [a, b, c] } => (a * b * c).cbrt(), Shape::Box { half: [a, b, c] } => (a * b * c).cbrt() }; c += Vec3::from(q.pos) * v; k += v; r = r.max(v); }
+        let q = Quat::from_xyzw(p.rest.quat[1], p.rest.quat[2], p.rest.quat[3], p.rest.quat[0]);
+        let c = Vec3::from(p.rest.pos) + q * (c / k.max(1e-6));
+        [c.x, c.y, c.z, r]
+    }).collect()).collect();
+    commands.insert_resource(Skins { balls, slots: sim.bodies.iter().map(|_| Slot::Empty).collect(), inv, half });
+}
+
+/// Doku pişene kadar tek pikselli yer tutucu.
+fn blank() -> Image {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
+    let mut i = Image::new_fill(Extent3d { width: 1, height: 1, depth_or_array_layers: 2 }, TextureDimension::D2, &[255; 4], TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+    i.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+    i
+}
+fn maps() -> Option<Image> {
+    use bevy::image::*;
+    let s = ImageSampler::Descriptor(ImageSamplerDescriptor { mag_filter: ImageFilterMode::Linear, min_filter: ImageFilterMode::Linear, mipmap_filter: ImageFilterMode::Linear, anisotropy_clamp: 4, ..default() });
+    Image::from_buffer(skin::PEOPLE_MAPS, ImageType::Extension("ktx2"), CompressedImageFormats::BC, true, s, bevy::asset::RenderAssetUsages::RENDER_WORLD).map_err(|e| error!("insan dokusu: {e}")).ok()
 }
 
 /// Seçili bedenin derisini önce üret; ötekiler sırayla arkadan gelir.
-fn bake(mut skins: ResMut<Skins>, sim: Res<Sim>, ui: Res<Ui>, mut meshes: ResMut<Assets<Mesh>>) {
+fn bake(mut skins: ResMut<Skins>, sim: Res<Sim>, ui: Res<Ui>, mut meshes: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut mats: ResMut<Assets<SkinMaterial>>, gpu: Res<HerdGpu>) {
     let mut busy = false;
     for (b, s) in skins.slots.iter_mut().enumerate() {
         if let Slot::Work(t) = s {
-            if let Some(raws) = block_on(poll_once(t)) {
-                info!("deri hazır: {} ({} / {} / {} üçgen)", sim.bodies[b].key, raws[0].tris(), raws[1].tris(), raws[2].tris());
-                let mut it = raws.into_iter().map(|r| meshes.add(r.mesh()));
-                *s = Slot::Ready(std::array::from_fn(|_| it.next().unwrap()));
+            if let Some((raws, tex)) = block_on(poll_once(t)) {
+                if let Some(t) = tex && let Some(mut m) = mats.get_mut(&gpu.mat) { m.extension.maps = images.add(t); }
+                info!("deri hazır: {} x{} ({} / {} / {} üçgen)", sim.bodies[b].key, raws.len(), raws[0][0].tris(), raws[0][1].tris(), raws[0][2].tris());
+                *s = Slot::Ready(raws.into_iter().map(|k| { let mut it = k.into_iter().map(|r| meshes.add(r.mesh())); std::array::from_fn(|_| it.next().unwrap()) }).collect());
             } else { busy = true; }
         }
     }
@@ -64,9 +88,11 @@ fn bake(mut skins: ResMut<Skins>, sim: Res<Sim>, ui: Res<Ui>, mut meshes: ResMut
     if let Some(b) = (0..n).map(|k| (want + k) % n).find(|&b| matches!(skins.slots[b], Slot::Empty)) {
         let info = sim.bodies[b].clone();
         skins.slots[b] = Slot::Work(AsyncComputeTaskPool::get().spawn(async move {
+            let names: Vec<String> = info.parts.iter().map(|p| p.name.clone()).collect();
+            if info.key.starts_with("insan") && let Some(p) = skin::people(&names) { return (p, maps()); }
             let parents: Vec<_> = info.parts.iter().map(|p| p.parent).collect();
             let pieces = looks::pieces(&info);
-            (0..skin::LODS).map(|l| skin::build(&pieces, &parents, l)).collect()
+            (vec![(0..skin::LODS).map(|l| skin::build(&pieces, &parents, l)).collect()], None)
         }));
     }
 }
@@ -82,7 +108,7 @@ fn update(
     let ready = match &skins.slots[body] { Slot::Ready(h) => Some(h), _ => None };
     if let Some(h) = ready {
         for i in have..n {
-            commands.spawn((Beast { i, lod: 2, body, hid: false }, Mesh3d(h[2].clone()), MeshMaterial3d(gpu.mat.clone()), MeshTag::new(i as u32), Transform::default(), Visibility::Hidden, NoAutoAabb,
+            commands.spawn((Beast { i, lod: 2, body, who: 0, hid: false }, Mesh3d(h[0][2].clone()), MeshMaterial3d(gpu.mat.clone()), MeshTag::new(i as u32), Transform::default(), Visibility::Hidden, NoAutoAabb,
                 Aabb { center: Vec3::ZERO.into(), half_extents: skins.half[body].into() }));
         }
     }
@@ -91,10 +117,12 @@ fn update(
     let eye = cam.iter().next().map_or(Vec3::ZERO, |t| t.translation());
     let near = quality.lod_near();
     let star = ui.focus.and_then(|i| sim.root(i)).filter(|_| !ui.menu);
+    let real = sim.cur.as_ref().filter(|_| !ui.menu);
+    let who = |i: usize, n: usize| real.and_then(|c| c.creatures.get(i)).map_or(0, |c| (mix(c.id) >> 7) as usize % n);
     for (e, mut b, mut t, mut m, mut vis) in &mut beasts {
         if b.i >= n || ready.is_none() {
             if *vis != Visibility::Hidden { *vis = Visibility::Hidden; }
-            if b.i >= 96.max(n) { commands.entity(e).despawn(); }
+            if b.i >= 128.max(n) { commands.entity(e).despawn(); }
             continue;
         }
         let root = sim_to_bevy(sim.poses[b.i * np].0);
@@ -110,10 +138,11 @@ fn update(
         // Eşiklerde titremeyi önlemek için histerezis.
         let k = |lim: f32, l: usize| if b.lod > l { d > lim * 0.9 } else { d > lim };
         let lod = if k(near * 3.6, 1) { 2 } else if k(near, 0) { 1 } else { 0 };
-        if lod != b.lod || b.body != body {
+        let w = who(b.i, ready.unwrap().len());
+        if lod != b.lod || b.body != body || w != b.who {
             if b.body != body { commands.entity(e).insert(Aabb { center: Vec3::ZERO.into(), half_extents: skins.half[body].into() }); }
-            b.lod = lod; b.body = body;
-            m.0 = ready.unwrap()[lod].clone();
+            b.lod = lod; b.body = body; b.who = w;
+            m.0 = ready.unwrap()[w][lod].clone();
         }
         let want = if b.hid { Visibility::Hidden } else { Visibility::Inherited };
         if *vis != want { *vis = want; }
@@ -121,13 +150,23 @@ fn update(
     // Tampon: [parça sayısı], sonra yaratık başına [renk + durum] ve parça başına (kuaternion, öteleme).
     let g = &mut *gpu;
     g.scratch.clear();
-    g.scratch.push([np as f32, n as f32, 0.0, 0.0]);
+    let mut hid = vec![false; n];
+    for (_, b, ..) in &beasts { if b.i < n { hid[b.i] = b.hid; } }
+    let laned = sim.lanes.iter().any(|l| *l != 0.0) || ui.menu;
+    g.scratch.push([np as f32, n as f32, if laned { 1.0 } else { 0.0 }, if *quality == Quality::Low { 0.0 } else { 1.0 }]);
+    g.scratch.extend_from_slice(&skins.balls[body]);
     let ax = axis_quat();
-    let real = sim.cur.as_ref().filter(|_| !ui.menu);
     for i in 0..n {
         let c = real.and_then(|c| c.creatures.get(i)).unwrap_or(&empty);
         let f = family_color(c.hue);
-        g.scratch.push([f.red, f.green, f.blue, if c.alive { 0.0 } else { 1.0 }]);
+        // Durum: 0 ayakta, 1 düşmüş, 2 gizli (yere gölge de düşürmez).
+        g.scratch.push([f.red, f.green, f.blue, if hid[i] { 2.0 } else if c.alive { 0.0 } else { 1.0 }]);
+        // Saç rengi ve ten/kürk tonu.
+        let h = mix(c.id);
+        let k = ((h >> 20) & 0xff) as f32 / 255.0;
+        let dark = matches!(who(i, 8), 2 | 3 | 4 | 5);
+        let hair: [f32; 3] = if dark { [[0.010, 0.008, 0.007], [0.018, 0.012, 0.009]][(h >> 12) as usize % 2] } else { [[0.022, 0.013, 0.008], [0.060, 0.030, 0.014], [0.120, 0.062, 0.025], [0.25, 0.155, 0.070], [0.130, 0.040, 0.014]][(h >> 12) as usize % 5] };
+        g.scratch.push([hair[0], hair[1], hair[2], k]);
         for (k, &(ip, iq)) in skins.inv[body].iter().enumerate() {
             let (p, q) = sim.poses[i * np + k];
             let d = q * iq;

@@ -4,6 +4,20 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material, pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing}, mesh_view_bindings::{view, globals},
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> reach: vec4<f32>;
+// Engebe yüksekliği: r32float, (x, y) sim ekseninde; relief = (x0, y0, 1/adım, kulvar ya da 0).
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var land: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> relief: vec4<f32>;
+fn ground(p: vec2<f32>) -> f32 {
+    let dim = vec2<i32>(textureDimensions(land));
+    if dim.x < 2 { return 0.0; }
+    var y = -p.y;
+    if relief.w > 0.0 { y -= round(y / relief.w) * relief.w; }
+    let q = (vec2(p.x, y) - relief.xy) * relief.z;
+    let i = vec2<i32>(floor(q)); let f = fract(q);
+    if i.x < 0 || i.y < 0 || i.x >= dim.x - 1 || i.y >= dim.y - 1 { return 0.0; }
+    let a = mix(textureLoad(land, i, 0).r, textureLoad(land, i + vec2(1, 0), 0).r, f.x);
+    return mix(a, mix(textureLoad(land, i + vec2(0, 1), 0).r, textureLoad(land, i + vec2(1, 1), 0).r, f.x), f.y);
+}
 
 @vertex
 fn vertex(in: Vertex) -> VertexOutput {
@@ -18,6 +32,7 @@ fn vertex(in: Vertex) -> VertexOutput {
     let h = p.y - root.y;
     let g = sin(globals.time * 1.7 + root.x * 0.35 + root.z * 0.22) * 0.5 + sin(globals.time * 3.9 + root.x * 1.3) * 0.2;
     p += vec3(0.42, 0.0, 0.16) * g * h * h * 5.0;
+    p.y += ground(root.xz) - 0.004;
     out.world_position = vec4(p, 1.0);
     out.position = position_world_to_clip(p);
     // Görünmeyecek kadar küçülen öbek kırpma uzayının dışına atılır (kenar örneklemede kara nokta bırakmasın).

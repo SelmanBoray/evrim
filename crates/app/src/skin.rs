@@ -216,7 +216,86 @@ pub fn build(pieces: &[Piece], parents: &[Option<usize>], lod: usize) -> Raw {
     for p in pieces { mesh_piece(p, parents, lod, &mut raw); }
     raw
 }
+/// Pişmiş insan derileri (assets/insan/pisir.py): kişi başına üç ayrıntı düzeyi. Parça adları gövdeyle tutmazsa None.
+pub fn people(names: &[String]) -> Option<Vec<Vec<Raw>>> {
+    struct Rd(&'static [u8]);
+    impl Rd {
+        fn take(&mut self, n: usize) -> &'static [u8] { let (a, b) = self.0.split_at(n); self.0 = b; a }
+        fn u32(&mut self) -> usize { u32::from_le_bytes(self.take(4).try_into().unwrap()) as usize }
+        fn vec(&mut self) -> Vec3 { Vec3::from_array(std::array::from_fn(|_| f32::from_le_bytes(self.take(4).try_into().unwrap()))) }
+    }
+    let mut r = Rd(include_bytes!("../assets/insan/insan.bin"));
+    if r.take(4) != b"EVIN" { return None; }
+    let (n, np) = (r.u32(), r.u32());
+    let map: Vec<u32> = (0..np).map(|_| { let b = r.take(16); let e = b.iter().position(|&c| c == 0).unwrap_or(16); names.iter().position(|x| x.as_bytes() == &b[..e]).map(|i| i as u32) }).collect::<Option<_>>()?;
+    Some((0..n).map(|_| {
+        let (lo, hi) = (r.vec(), r.vec());
+        let (nv, ni) = (r.u32(), [r.u32(), r.u32(), r.u32()]);
+        let v: Vec<&[u8]> = r.take(nv * 22).chunks_exact(22).collect();
+        ni.map(|k| {
+            let tri: Vec<u16> = r.take(k * 6).chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+            let (mut at, mut o) = (vec![u32::MAX; nv], Raw::default());
+            for t in tri {
+                let t = t as usize;
+                if at[t] == u32::MAX {
+                    at[t] = o.pos.len() as u32;
+                    let b = v[t];
+                    let u = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as f32 / 65535.0;
+                    let s = |i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as f32 / 32767.0;
+                    o.pos.push(lo + (hi - lo) * Vec3::new(u(0), u(2), u(4)));
+                    // Sekizyüzlü normal.
+                    let (x, y) = (s(6), s(8));
+                    let z = 1.0 - x.abs() - y.abs();
+                    let f = (-z).max(0.0);
+                    o.nrm.push(Vec3::new(x - f * x.signum(), y - f * y.signum(), z).normalize_or(Vec3::Z));
+                    o.uv.push([(map[b[14] as usize] + map[b[15] as usize] * 64 + map[b[16] as usize] * 4096) as f32, b[17] as f32 / 255.0]);
+                    o.uv1.push([b[18] as f32 / 255.0, b[21] as f32 / 255.0]);
+                    o.col.push([u(10), u(12), b[20] as f32 / 255.0, 2.0 + b[19] as f32]);
+                }
+                o.idx.push(at[t]);
+            }
+            // Yakın düzey: üçgenler dörde bölünür, yeni köşeler komşu teğet düzlemlere oturur (Phong döşeme).
+            if ni[0] == k { o.refine(); }
+            o
+        }).into()
+    }).collect())
+}
+pub const PEOPLE_MAPS: &[u8] = include_bytes!("../assets/insan/insan.ktx2");
+
 impl Raw {
+    fn refine(&mut self) {
+        let mut mids: std::collections::HashMap<(u32, u32), u32> = default();
+        let old = std::mem::take(&mut self.idx);
+        for t in old.chunks_exact(3) {
+            // Saç, göz, kaş kartları olduğu gibi kalır.
+            if !matches!((self.col[t[0] as usize][3] as u32 - 2) / 16, 0 | 1 | 5) { self.idx.extend(t); continue; }
+            let m = [0, 1, 2].map(|k| {
+                let (a, b) = (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3]));
+                *mids.entry((a, b)).or_insert_with(|| {
+                    let (a, b) = (a as usize, b as usize);
+                    let (pa, pb, na, nb) = (self.pos[a], self.pos[b], self.nrm[a], self.nrm[b]);
+                    let c = (pa + pb) * 0.5;
+                    self.pos.push(c - (na * (c - pa).dot(na) + nb * (c - pb).dot(nb)) * 0.375);
+                    self.nrm.push((na + nb).normalize_or(na));
+                    self.col.push(std::array::from_fn(|i| (self.col[a][i] + self.col[b][i]) * 0.5));
+                    let mut w: Vec<(u32, f32)> = vec![];
+                    for v in [a, b] {
+                        let id = self.uv[v][0] as u32;
+                        for (i, x) in [(id & 63, self.uv[v][1]), (id >> 6 & 63, self.uv1[v][0]), (id >> 12, 1.0 - self.uv[v][1] - self.uv1[v][0])] {
+                            if let Some(e) = w.iter_mut().find(|e| e.0 == i) { e.1 += x } else { w.push((i, x)) }
+                        }
+                    }
+                    w.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    w.resize(3, (w[0].0, 0.0));
+                    let s: f32 = w.iter().map(|e| e.1).sum();
+                    self.uv.push([(w[0].0 + w[1].0 * 64 + w[2].0 * 4096) as f32, w[0].1 / s]);
+                    self.uv1.push([w[1].1 / s, (self.uv1[a][1] + self.uv1[b][1]) * 0.5]);
+                    self.pos.len() as u32 - 1
+                })
+            });
+            self.idx.extend([t[0], m[0], m[2], m[0], t[1], m[1], m[2], m[1], t[2], m[0], m[1], m[2]]);
+        }
+    }
     pub fn tris(&self) -> usize { self.idx.len() / 3 }
     pub fn mesh(self) -> Mesh {
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)

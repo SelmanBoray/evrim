@@ -1,0 +1,4 @@
+insan.bin ve insan.ktx2, pisir.py ile şu CC0 1.0 (kamu malı) kaynaklardan üretildi:
+- MakeHuman taban ağı, biçim hedefleri, iskelet ağırlıkları, düşük çözünürlüklü göz: github.com/makehumancommunity/makehuman (LICENSE.ASSETS.md: CC0 1.0)
+- MakeHuman sistem varlıkları (deri, saç, giysi, ayakkabı, kaş, kirpik, göz dokusu): files.makehumancommunity.org/asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip
+Köşeler bodies/insansi.xml dinlenme duruşuna oturtulmuştur; o dosyada eklem yeri değişirse pisir.py yeniden koşulmalı.

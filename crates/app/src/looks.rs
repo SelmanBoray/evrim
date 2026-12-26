@@ -386,17 +386,52 @@ fn dog(c: &Ctx) -> Option<Vec<Piece>> {
         // Kangal: boz sırt, açık karın ve ayak, siyah maske.
         let belly = sst(0.1, -0.75, n.z) * sst(root + 0.03, root - 0.1, q.z);
         let paw = sst(0.16, 0.05, q.z);
-        let m = (sst(0.035, 0.085, fwd - 0.4 * l.z.max(0.0)) * sst(0.30, 0.24, l.length())).max(sst(r0 * 0.95, r0 * 1.35, l.z) * sst(0.2, 0.16, l.length()) * 0.92);
+        // Maske namluda ve göz çevresinde; kulak koyu, alın açık kalır.
+        let snoot = sst(0.050, 0.092, fwd - 0.5 * l.z.max(0.0)) * sst(0.30, 0.24, l.length());
+        let ring = sst(0.030, 0.016, (v(0.050, 0.036, 0.022) - v(l.x, l.y.abs(), l.z)).length()) * 0.75;
+        let ear = sst(0.050, 0.060, l.y.abs()) * sst(0.2, 0.16, l.length()) * sst(-0.075, -0.05, l.z) * sst(0.05, 0.02, l.x) * 0.9;
+        let m = snoot.max(ring).max(ear);
         let n1 = noise(q * v(30.0, 70.0, 70.0)) * 0.10 + noise(q * 9.0) * 0.08;
         let saddle = 0.22 * sst(0.4, 1.0, n.z);
         Paint { rgb: (buff * (1.0 + n1 - saddle)).lerp(cream, (belly * 0.8 + paw * 0.45).min(1.0)).lerp(mask, m), rough: 0.86, tint: 0.0 }
     });
     p.inner = 0.045; p.joint = 0.085;
     p.disp = Some(|q| 0.0024 * noise(q * v(28.0, 60.0, 60.0)));
-    p.prims = c.base(&[]);
-    let r = hr.max(0.045);
     let rich = c.rich();
-    if rich { p.inner = 0.02; p.joint = 0.05; p.cell = 0.008; }
+    p.prims = c.base(if rich { std::slice::from_ref(&head) } else { &[] });
+    let r = hr.max(0.045);
+    let mut nails = Piece::new(0.0042, plain(0x1A1512, 0.35, 0.0));
+    nails.last_lod = 0; nails.inner = 0.001;
+    if rich {
+        p.inner = 0.018; p.joint = 0.05; p.cell = 0.0068;
+        let o = |x: f32, y: f32, z: f32| h + v(x, y, z);
+        p.prims.extend([
+            ell(head, o(0.000, 0.0, 0.010), [0.082, 0.066, 0.062]), ell(head, o(-0.045, 0.0, -0.010), [0.060, 0.060, 0.062]),
+            ell(head, o(0.062, 0.0, -0.022), [0.062, 0.041, 0.036]), cone(head, o(0.070, 0.0, -0.016), o(0.134, 0.0, -0.022), 0.034, 0.0275),
+            cone(head, o(0.052, 0.0, -0.046), o(0.118, 0.0, -0.048), 0.023, 0.0175),
+        ]);
+        for k in [1.0f32, -1.0] {
+            // Dudak sarkması, yanak, kaş kemiği, düşük kulak.
+            p.prims.push(cone(head, o(0.070, 0.022 * k, -0.036), o(0.122, 0.0135 * k, -0.038), 0.0170, 0.0150));
+            p.prims.push(ell(head, o(0.016, 0.040 * k, -0.018), [0.040, 0.026, 0.036]));
+            p.prims.push(ell(head, o(0.044, 0.028 * k, 0.034), [0.022, 0.018, 0.012]));
+            p.prims.push(ell_to(head, o(-0.024, 0.066 * k, 0.026), v(0.10, 0.75 * k, -0.35), [0.024, 0.010, 0.026]));
+            p.prims.push(ell_to(head, o(-0.012, 0.082 * k, -0.010), v(0.30, 0.16 * k, -1.0), [0.042, 0.0085, 0.026]));
+        }
+        // Ağız çizgisi.
+        p.cuts.push(Geo::RBox { c: o(0.112, 0.0, -0.0445), q: Quat::from_rotation_y(0.04), h: v(0.045, 0.06, 0.0016), r: 0.0008 });
+        p.cut_k = 0.006;
+        for l in &limbs {
+            let ft = *l.last()?;
+            let Some((o, e)) = c.shapes(ft).into_iter().filter_map(|p| if let Geo::Ell { c, r, .. } = p.geo { Some((c, r)) } else { None }).min_by(|a, b| a.0.z.total_cmp(&b.0.z)) else { continue };
+            let z = o.z - e.z;
+            for t in [-1.5f32, -0.5, 0.5, 1.5] {
+                let f = v(o.x + 0.030 - 0.0065 * t.abs(), o.y + t * 0.0165, z);
+                p.prims.push(ell(ft, f + Z * 0.0145, [0.0215, 0.0098, 0.0140]));
+                nails.prims.push(cone(ft, f + v(0.017, t * 0.0008, 0.0125), f + v(0.030, t * 0.0012, 0.0040), 0.0042, 0.0016));
+            }
+        }
+    }
     if !rich { p.prims.extend([
         ell(head, h + Z * 0.012, [r * 1.05, r * 0.98, r * 0.92]),
         cone(head, h + d * len * 0.35 - Z * 0.008, tip, r * 0.62, r * 0.46),
@@ -419,10 +454,11 @@ fn dog(c: &Ctx) -> Option<Vec<Piece>> {
         for t in [-1.5, -0.5, 0.5, 1.5f32] { p.prims.push(ell(ft.part, o + v(0.012 - 0.006 * t.abs(), t * 0.0165, 0.017), [0.024, 0.0105, 0.017])); }
     } }
     if let Some(t) = mid(&["kuyruk_ucu", "kuyruk2", "kuyruk", "tail"]) { let t = c.seg(t); p.prims.push(ell_to(t.part, t.at(0.62), t.dir(), [t.a.distance(t.b) * 0.62, t.r * 1.22, t.r * 1.22])); }
-    let ec = eye_spots(c, head, h, r, v(0.80, 0.50, 0.42));
-    let eye = eyes(head, ec, [v(1.0, 0.55, 0.1), v(1.0, -0.55, 0.1)], r * 0.20, 0x3A2414, 0x8A5A22, 0.28);
+    let par0: Vec<_> = c.b.parts.iter().map(|p| p.parent).collect();
+    let ec = if rich { [1.0f32, -1.0].map(|k| { let e = v(0.78, 0.52 * k, 0.24).normalize(); crate::skin::surface(&p, &par0, h, e) - e * 0.0068 }) } else { eye_spots(c, head, h, r, v(0.80, 0.50, 0.42)) };
+    let eye = eyes(head, ec, [v(1.0, 0.55, 0.05), v(1.0, -0.55, 0.05)], if rich { 0.0105 } else { r * 0.20 }, 0x24160D, 0x6A3E18, 0.42);
     let mut nose = Piece::new(0.004, plain(0x0E0B0A, 0.25, 0.0));
-    nose.prims = { let par: Vec<_> = c.b.parts.iter().map(|p| p.parent).collect(); let e = (d + Z * 0.3).normalize(); vec![ell(head, crate::skin::surface(&p, &par, tip, e) - e * r * 0.04, [r * 0.18, r * 0.26, r * 0.18])] };
+    nose.prims = { let par: Vec<_> = c.b.parts.iter().map(|p| p.parent).collect(); let (tip, e) = if rich { (h + v(0.10, 0.0, -0.016), v(1.0, 0.0, 0.14).normalize()) } else { (tip, (d + Z * 0.3).normalize()) }; vec![ell(head, crate::skin::surface(&p, &par, tip, e) - e * r * 0.04, [r * 0.18, r * 0.26, r * 0.18])] };
     nose.last_lod = 1;
     // Çoban tasması: aile renginde kayış, demir dikenler.
     let (cc, ax) = (ns.at(0.55), ns.dir());
@@ -432,7 +468,7 @@ fn dog(c: &Ctx) -> Option<Vec<Piece>> {
     iron.last_lod = 1; iron.inner = 0.002;
     let q = Quat::from_rotation_arc(Z, ax);
     for i in 0..10 { let a = i as f32 * 0.6283; let o = q * v(a.cos(), a.sin(), 0.0); iron.prims.push(cone(neck, cc + o * ns.r * 1.32, cc + o * (ns.r * 1.32 + 0.034), 0.0075, 0.002)); }
-    Some(vec![p, eye, nose, strap, iron])
+    Some(vec![p, eye, nose, strap, iron, nails])
 }
 
 fn raptor(c: &Ctx) -> Option<Vec<Piece>> {
@@ -476,13 +512,26 @@ fn raptor(c: &Ctx) -> Option<Vec<Piece>> {
     // Aile renginde tüyler: tepe, kol kanatçığı, kuyruk yelpazesi.
     let mut quill = Piece::new(0.0068, move |q, _| Paint { rgb: Vec3::splat(0.74 + 0.16 * (q.x * 160.0 + q.z * 90.0).sin()), rough: 0.7, tint: 1.0 });
     quill.inner = 0.010;
+    let mut wing = Piece::new(0.0042, move |q, _| {
+        let bar = sst(-0.6, 0.9, (q.z * 52.0 - q.x * 14.0).sin());
+        Paint { rgb: Vec3::splat(0.34 + 0.22 * bar + 0.10 * noise(q * v(60.0, 400.0, 260.0))), rough: 0.80, tint: 0.92 }
+    });
+    wing.inner = 0.0015;
     for i in 0..5 { let t = i as f32 / 4.0; let o = h + d * (0.045 - 0.085 * t) + Z * r * (1.02 - 0.12 * t); quill.prims.push(ell_to(head, o + v(-0.04, 0.0, 0.022 - 0.02 * t), v(-1.0, 0.0, 0.75 - 0.6 * t), [0.066, 0.006, 0.014])); }
     for l in &limbs {
         let u = c.seg(l[0]);
         let k = u.a.y.signum();
         let end = c.seg(*l.last()?);
         if u.r < 0.045 { // kol
-            for i in 0..9 { let t = i as f32 / 8.0; quill.prims.push(ell_to(end.part, end.at(0.25 + 0.75 * t) + v(-0.055, 0.012 * k, -0.02 - 0.012 * t), v(-1.0, 0.12 * k, -0.35 - 0.5 * t), [0.100 - 0.025 * t, 0.006, 0.021])); }
+            // Uzun telekler ön kol boyunca yelpaze gibi açılır; üstlerinde kısa örtü tüyleri.
+            for i in 0..12 {
+                let t = i as f32 / 11.0;
+                let (o, a) = (end.at(0.10 + 0.88 * t), -0.35 - 0.80 * t);
+                let d = v(-a.cos(), 0.10 * k, a.sin()).normalize();
+                let len = 0.066 + 0.030 * (t * 2.6).sin();
+                wing.prims.push(Prim { part: end.part, geo: Geo::Ell { c: o + d * len + v(0.0, (0.006 + 0.0016 * (i % 2) as f32) * k, 0.0), q: Quat::from_rotation_arc(X, d), r: v(len, 0.0036, 0.0175) } });
+                if i % 2 == 0 { wing.prims.push(Prim { part: end.part, geo: Geo::Ell { c: o + d * 0.032 + v(0.0, 0.0125 * k, 0.004), q: Quat::from_rotation_arc(X, d), r: v(0.040, 0.0042, 0.019) } }); }
+            }
             for t in [-1.0, 0.0, 1.0f32] { claw.prims.push(cone(end.part, end.b + v(0.005, t * 0.012, -0.012), end.b + v(0.034, t * 0.02, -0.045), 0.0065, 0.002)); }
             continue;
         }
@@ -511,7 +560,7 @@ fn raptor(c: &Ctx) -> Option<Vec<Piece>> {
     teeth.last_lod = 0; teeth.inner = 0.001;
     for i in 0..7 { for k in [1.0f32, -1.0] { let t = 0.45 + 0.085 * i as f32; let rr = r * (0.80 - 0.36 * t); let o = h.lerp(tip, t) + v(0.0, rr * 0.82 * k, -r * 0.40); teeth.prims.push(cone(head, o, o - Z * 0.014, 0.0046, 0.0012)); } }
     let ec = eye_spots(c, head, h, r, v(0.62, 0.74, 0.46));
-    Some(vec![p, quill, claw, teeth, eyes(head, ec, [v(0.45, 1.0, 0.1), v(0.45, -1.0, 0.1)], r * 0.25, 0xE0A21C, 0xE8B32A, 0.25)])
+    Some(vec![p, quill, wing, claw, teeth, eyes(head, ec, [v(0.45, 1.0, 0.1), v(0.45, -1.0, 0.1)], r * 0.25, 0xE0A21C, 0xE8B32A, 0.25)])
 }
 
 fn kangaroo(c: &Ctx) -> Option<Vec<Piece>> {
@@ -570,16 +619,13 @@ fn kangaroo(c: &Ctx) -> Option<Vec<Piece>> {
     let nc = ns.at(0.42);
     scarf.prims = vec![collar(neck, nc, ns.dir(), ns.r * 1.18, 0.013, 0.010), ell_to(neck, nc + v(ns.r * 1.3, 0.0, -0.045), v(0.25, 0.0, -1.0), [0.075, 0.05, 0.012])];
     scarf.inner = 0.03;
-    // Kesede yavru.
-    let front = c.shapes(pel).iter().map(|p| match p.geo { Geo::Ell { c, r, .. } => c.x + r.min_element(), Geo::Cone { a, b, ra, .. } => a.x.max(b.x) + ra, _ => 0.0 }).fold(-1e9, f32::max);
-    let jo = v(front + 0.022, 0.0, root.z + 0.125);
-    let mut joey = Piece::new(0.006, move |q, n| Paint { rgb: (red * 1.25).lerp(dark, sst(0.03, 0.05, q.x - jo.x)) * (1.0 + 0.1 * noise(q * 70.0)) * if n.z < -0.6 { 0.7 } else { 1.0 }, rough: 0.88, tint: 0.0 });
-    joey.inner = 0.015;
-    joey.prims = vec![ell(pel, jo, [0.034, 0.030, 0.031]), cone(pel, jo + v(0.018, 0.0, -0.004), jo + v(0.05, 0.0, -0.012), 0.018, 0.012), cone(pel, jo - v(0.02, 0.0, 0.02), jo - v(0.05, 0.0, 0.08), 0.026, 0.05)];
-    for k in [1.0f32, -1.0] { joey.prims.push(ell_to(pel, jo + v(-0.018, 0.022 * k, 0.045), v(-0.2, 0.35 * k, 1.0), [0.034, 0.008, 0.013])); }
-    joey.last_lod = 1;
-    let jeye = eyes(pel, [jo + v(0.018, 0.025, 0.011), jo + v(0.018, -0.025, 0.011)], [Y, -Y], 0.0075, 0x120A07, 0x120A07, 0.3);
-    Some(vec![p, ear, eye, nose, scarf, joey, jeye])
+    // Kese: karnın yüzünde hilal biçimli bir ağız, altında belli belirsiz dolgunluk.
+    let e = v(1.0, 0.0, -0.12).normalize();
+    let jo = crate::skin::surface(&p, &par, v(root.x, 0.0, root.z + 0.10), e);
+    p.prims.push(ell(pel, jo + v(-0.040, 0.0, -0.055), [0.052, 0.070, 0.075]));
+    let jo = crate::skin::surface(&p, &par, v(root.x, 0.0, root.z + 0.10), e);
+    for i in -3..=3i32 { let (a, b) = (i as f32 / 3.0 - 0.17, i as f32 / 3.0 + 0.17); let q = |t: f32| jo + v(0.004 - 0.020 * t * t, 0.052 * t, 0.012 * t * t); p.cuts.push(Geo::Cone { a: q(a), b: q(b), ra: 0.0062, rb: 0.0062 }); }
+    Some(vec![p, ear, eye, nose, scarf])
 }
 
 fn caterpillar(c: &Ctx) -> Vec<Piece> {
@@ -589,16 +635,17 @@ fn caterpillar(c: &Ctx) -> Vec<Piece> {
     mids.sort_by(|&a, &b| cen(a).x.total_cmp(&cen(b).x));
     let Some(&head) = mids.last() else { return generic(c, 0x9DB84E) };
     let rad = |i: usize| c.shapes(i).iter().map(|p| match p.geo { Geo::Ell { r, .. } => r.max_element().min(r.z * 1.4), Geo::Cone { ra, .. } => ra, Geo::RBox { h, .. } => h.z, _ => 0.05 }).fold(0.03, f32::max);
-    let (green, black, pale) = (hex(0x9DBB4A), hex(0x15180F), hex(0xD6DE9C));
+    let (green, black, pale) = (hex(0x7E9A3C), hex(0x17190F), hex(0xB9C489));
     let bands: Vec<(f32, f32, f32)> = mids[..mids.len() - 1].iter().map(|&i| (cen(i).x, cen(i).z, rad(i))).collect();
     let mut p = Piece::new(0.0095, move |q, n| {
         let near = bands.iter().copied().min_by(|a, b| (a.0 - q.x).abs().total_cmp(&(b.0 - q.x).abs())).unwrap_or((0.0, 0.0, 0.1));
         let t = (q.x - near.0) / near.2;
         let a = n.y.atan2(n.z);
         let band = sst(0.27, 0.21, t.abs()) * sst(2.3, 2.0, a.abs());
+        let pit = 1.0 - 0.35 * sst(0.80, 1.0, t.abs());
         let dot = band * sst(0.62, 0.75, (a * 4.2).cos()) * sst(0.21, 0.15, t.abs());
         let belly = sst(-0.2, -0.9, n.z);
-        Paint { rgb: (green * (1.0 + 0.10 * noise(q * 40.0))).lerp(pale, belly * 0.8).lerp(black, band * (1.0 - dot)).lerp(Vec3::splat(0.95), dot), rough: 0.42, tint: dot }
+        Paint { rgb: (green * pit * (1.0 + 0.16 * noise(q * 40.0) + 0.14 * noise(q * 130.0))).lerp(pale, belly * 0.8).lerp(black, band * (1.0 - dot)).lerp(Vec3::splat(0.95), dot), rough: 0.58, tint: dot }
     });
     p.inner = 0.03; p.joint = 0.05;
     let mut feet = Piece::new(0.0075, plain(0x2A2A18, 0.6, 0.0));
@@ -614,25 +661,25 @@ fn caterpillar(c: &Ctx) -> Vec<Piece> {
     for i in 0..c.b.parts.len() { if c.b.parts[i].side != Side::Middle { p.prims.extend(c.shapes(i)); } }
     let (h, r) = (cen(head) + X * rad(head) * 0.15, rad(head) * 1.12);
     p.prims.push(ell(head, h - X * r * 0.62, [r * 0.95, r * 0.92, r * 0.90]));
-    let (face, cheek) = (hex(0xB5CC62), hex(0xD98A5A));
+    let (face, cheek) = (hex(0x8C9A48), hex(0x5E6A2C));
     let mut hd = Piece::new(0.0075, move |q, _| {
         let l = (q - h) / r;
-        let ch = sst(0.30, 0.1, (v(0.75, 0.52, -0.22) - v(l.x, l.y.abs(), l.z)).length());
+        let ch = (sst(0.10, 0.02, (l.y.abs() - 0.10 - 0.34 * l.z.max(0.0)).abs()) * sst(0.05, 0.25, l.z)).max(0.35 * sst(0.3, 0.9, noise(q * 85.0)));
         let smile = sst(0.05, 0.02, (l.z + 0.36 - 0.45 * l.y * l.y).abs()) * sst(0.36, 0.30, l.y.abs()) * sst(0.4, 0.5, l.x);
-        Paint { rgb: face.lerp(cheek, ch * 0.7).lerp(black, smile), rough: 0.4, tint: 0.0 }
+        Paint { rgb: face.lerp(cheek, ch * 0.8).lerp(black, smile * 0.85), rough: 0.5, tint: 0.0 }
     });
     hd.prims = vec![ell(head, h, [r * 1.02, r * 1.08, r * 1.05])];
     let mut ant = Piece::new(0.0065, move |q, _| { let t = sst(0.05, 0.065, (q.z - h.z) / 1.0 - r * 1.35); Paint { rgb: black.lerp(Vec3::splat(0.9), t), rough: 0.4, tint: t } });
     ant.last_lod = 1;
     for k in [1.0f32, -1.0] {
-        let (a, b) = (h + v(r * 0.35, r * 0.4 * k, r * 0.85), h + v(r * 0.75, r * 0.75 * k, r * 1.75));
+        let (a, b) = (h + v(r * 0.35, r * 0.4 * k, r * 0.85), h + v(r * 0.70, r * 0.62 * k, r * 1.42));
         ant.prims.push(cone(head, a, b, 0.008, 0.006));
-        ant.prims.push(ell(head, b, [0.019; 3]));
+        ant.prims.push(ell(head, b, [0.012; 3]));
     }
-    let ec = [1.0f32, -1.0].map(|k| h + v(r * 0.80, r * 0.42 * k, r * 0.28));
+    let ec = [1.0f32, -1.0].map(|k| h + v(r * 0.86, r * 0.44 * k, r * 0.16));
     let tail = mids[0];
     let (to, tr) = (cen(tail), rad(tail));
     let mut horn = Piece::new(0.007, plain(0xC4602A, 0.4, 0.0));
     horn.prims = vec![cone(tail, to + v(-tr * 0.35, 0.0, tr * 0.8), to + v(-tr * 0.95, 0.0, tr * 1.6), 0.02, 0.004)];
-    vec![p, hd, feet, ant, horn, eyes(head, ec, [v(1.0, 0.22, 0.05), v(1.0, -0.22, 0.05)], r * 0.27, 0xF2EEE2, 0x2A1A10, 0.30)]
+    vec![p, hd, feet, ant, horn, eyes(head, ec, [v(1.0, 0.22, 0.05), v(1.0, -0.22, 0.05)], r * 0.185, 0x1A120C, 0x3A2414, 0.5)]
 }

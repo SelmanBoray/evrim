@@ -43,14 +43,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let a = atan2(d.z, d.x);
     let e = d.y / max(length(d.xz), 1e-3);
     let px = fwidth(e) + 1e-5;
-    let haze = sky(normalize(vec3(d.x, 0.015, d.z)));
+    let haze = mix(sky(normalize(vec3(d.x, 0.015, d.z))), vec3(0.66, 0.66, 0.60), 0.45);
     // Yanardağ
     let va = a + 1.98;
     let vh = 0.205 * exp(-pow(abs(va) * 3.4, 1.15)) + 0.012 * ridge(a * 5.0, 3.0) - 0.012 * smoothstep(0.035, 0.0, abs(va));
     if e < vh + px {
         let snow = smoothstep(0.075, 0.125, e + 0.05 * (n2(vec2(a * 46.0, e * 60.0)) - 0.5) + 0.03 * (n2(vec2(a * 120.0 + e * 90.0, e * 150.0)) - 0.5) - 0.02);
         let lit = 0.72 + 0.36 * smoothstep(-0.12, 0.12, va + 0.09 * (n2(vec2(a * 40.0 + e * 60.0, e * 50.0)) - 0.5)) * sign(sun.z + 1e-3) * 1.0;
-        let rock = mix(vec3(0.17, 0.25, 0.35), vec3(0.93, 0.93, 0.95) * lit, snow);
+        var gully = 0.5;
+        if sun.w > 0.5 { gully = n2(vec2(a * 260.0 + 9.0 * n2(vec2(a * 60.0, e * 30.0)), e * 22.0)); }
+        let rock = mix(vec3(0.17, 0.25, 0.35) * (0.80 + 0.45 * gully), vec3(0.93, 0.93, 0.95) * lit * (0.90 + 0.16 * gully), snow);
         c = mix(c, mix(rock, haze, 0.26 + 0.42 * exp(-e * 18.0)), smoothstep(-px, px, vh - e));
     }
     for (var i = 0; i < 3; i++) {
@@ -60,6 +62,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let sh = 0.88 + 0.24 * n1(a * 60.0 + e * 150.0 + f * 9.0);
         c = mix(c, mix(col * sh, haze, 0.62 - 0.14 * f + 0.2 * exp(-e * 60.0)), smoothstep(-px, px, hgt - e));
     }
+    // Ufka çöken ince pus.
+    c = mix(c, haze, 0.55 * exp(-max(e, 0.0) * 55.0));
     if e < 0.0 { c = mix(haze * 0.8, vec3(0.45, 0.40, 0.26), smoothstep(0.0, -0.08, e)); }
     return vec4(c * view.exposure * 1500.0, 1.0);
 }
