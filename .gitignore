@@ -1,8 +1,7 @@
 target/
-.venv/
+kayitlar/
 __pycache__/
 *.pyc
-kayitlar/
+.venv/
 *.tmp
-*.tmp.npz
 MUJOCO_LOG.TXT
