@@ -11,7 +11,7 @@ use std::time::Duration;
 #[cfg(feature = "demo")]
 fn engine() -> Box<dyn evrim_kontrat::Engine> { warn!("SAHTE MOTOR: hareket ve spike'lar uydurmadır (demo özelliği)."); Box::new(demo::Demo::new()) }
 #[cfg(not(feature = "demo"))]
-fn engine() -> Box<dyn evrim_kontrat::Engine> { compile_error!("Motor bağlı değil: ya --features demo, ya da burada evrim-core motorunu döndür.") }
+fn engine() -> Box<dyn evrim_kontrat::Engine> { Box::new(evrim_core::Simulation::new()) }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -49,7 +49,7 @@ fn main() {
         .init_resource::<Ui>().init_resource::<camera::Rig>().init_resource::<camera::Offscreen>().add_message::<Act>()
         .configure_sets(Update, (Step::Input, Step::Sim, Step::Camera, Step::Scene, Step::Hud).chain())
         .add_plugins((herd::HerdPlugin, world::WorldPlugin, hud::HudPlugin))
-        .add_systems(PostStartup, camera::setup)
+        .add_systems(PostStartup, camera::setup).add_systems(Last, sim::close)
         .add_systems(Update, ((capture::run.run_if(resource_exists::<capture::Script>), hud::keys, hud::act).chain().in_set(Step::Input), (sim::poll, camera::focus).chain().in_set(Step::Sim), (camera::drive, camera::quality).chain().in_set(Step::Camera)))
     ;
     // Ana döngüdeki yüzlerce küçük sistemi iş parçacıklarına dağıtmak, dağıtılan işten pahalı; tek sırada koşarlar.

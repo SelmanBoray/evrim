@@ -1,9 +1,8 @@
 [workspace]
 resolver = "2"
-# crates/app gelince kendiliğinden üye olur. `cargo run --release` ekranı açsın diye o zaman
-# default-members = ["crates/app"] yapılır.
+# `cargo run --release` oyunu açar; ekransız evrim: cargo run --release -p evrim-core
 members = ["crates/*"]
-default-members = ["crates/core"]
+default-members = ["crates/app"]
 
 [workspace.package]
 version = "0.3.0"

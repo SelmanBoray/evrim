@@ -4,8 +4,8 @@ use bevy::{anti_alias::fxaa::Fxaa, camera::{Exposure, Hdr, RenderTarget}, core_p
 use evrim_kontrat::{Command, *};
 
 #[derive(Resource)]
-pub struct Rig { pub yaw: f32, pub pitch: f32, pub dist: f32, target: Vec3, smooth: Vec3, ds: f32, drag: f32, pub run: u64 }
-impl Default for Rig { fn default() -> Self { Self { yaw: 1.02, pitch: 0.16, dist: 6.0, target: Vec3::Y, smooth: Vec3::Y, ds: 6.0, drag: 0.0, run: 0 } } }
+pub struct Rig { pub yaw: f32, pub pitch: f32, pub dist: f32, target: Vec3, smooth: Vec3, ds: f32, drag: f32, shift: f32, pub run: u64 }
+impl Default for Rig { fn default() -> Self { Self { yaw: 1.02, pitch: 0.16, dist: 6.0, target: Vec3::Y, smooth: Vec3::Y, ds: 6.0, drag: 0.0, shift: 0.0, run: 0 } } }
 /// Ekran dışı çekimde hedef resim.
 #[derive(Resource, Default)]
 pub struct Offscreen(pub Option<Handle<Image>>);
@@ -100,6 +100,7 @@ pub fn drive(
     eye.y = eye.y.max(0.12);
     *tf = Transform::from_translation(eye).looking_at(rig.smooth, Vec3::Y);
     if ui.menu { let r = tf.right() * -rig.ds * 0.24; tf.translation += r; }
-    // Paneller açıkken özne boş alanın ortasında dursun.
-    if ui.panels && !ui.menu { let s = rig.ds * 0.36; let (r, u) = (tf.right() * s * 0.30, tf.up() * -s * 0.22); tf.translation += r + u; tf.translation.y = tf.translation.y.max(0.10); }
+    // Beyin görünümünde alttaki pano ayakları örtmesin: bakış aşağı döner, yaratık üstteki boş alana çıkar.
+    rig.shift += (if ui.panels && ui.brain && !ui.menu { 0.150 } else { 0.0 } - rig.shift) * k;
+    if rig.shift > 1e-4 { tf.rotate_local_x(-rig.shift.atan()); }
 }

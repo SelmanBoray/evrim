@@ -4,7 +4,7 @@ use bevy::{asset::{RenderAssetUsages, embedded_asset}, camera::visibility::NoFru
     render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension}, shader::ShaderRef};
 use evrim_kontrat::Mode;
 
-pub const TRACK_HALF: f32 = LANE * 48.0;
+pub const TRACK_HALF: f32 = LANE * 65.0;
 pub fn sun_dir() -> Vec3 { Vec3::new(0.50, 0.46, 0.72).normalize() }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone)]

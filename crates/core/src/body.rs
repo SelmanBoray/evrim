@@ -37,6 +37,15 @@ fn twin_name(n: &str) -> String {
 fn v3(a: &[f64]) -> [f32; 3] { [a[0] as f32, a[1] as f32, a[2] as f32] }
 fn v4(a: &[f64]) -> [f32; 4] { [a[0] as f32, a[1] as f32, a[2] as f32, a[3] as f32] }
 
+/// Ebeveynin dünya pozu ve ona göre konum, dönüş -> dünya pozu.
+fn chain(a: &Pose, p: [f32; 3], q: [f32; 4]) -> Pose {
+    let ([w, x, y, z], [i, j, k]) = (a.quat, p);
+    let t = [2.0 * (y * k - z * j), 2.0 * (z * i - x * k), 2.0 * (x * j - y * i)];
+    let r = [i + w * t[0] + y * t[2] - z * t[1], j + w * t[1] + z * t[0] - x * t[2], k + w * t[2] + x * t[1] - y * t[0]];
+    let [a0, a1, a2, a3] = q;
+    Pose { pos: std::array::from_fn(|n| a.pos[n] + r[n]), quat: [w * a0 - x * a1 - y * a2 - z * a3, w * a1 + x * a0 + y * a3 - z * a2, w * a2 - x * a3 + y * a0 + z * a1, w * a3 + x * a2 - y * a1 + z * a0] }
+}
+
 /// Bozuk zemin: düz zeminin üstüne alçak kutular. Tohum aynıysa zemin aynıdır.
 fn blocks(seed: u64) -> Vec<(Pose, [f32; 3])> {
     let mut r = Rng::of(seed, 77, 0);
@@ -91,7 +100,7 @@ impl Body {
             let peak = [m.act_forcerange()[a * 2], m.act_forcerange()[a * 2 + 1]];
             motors.push(Motor { name: names[a].clone(), qadr: m.jnt_qadr()[j] as usize, rest: hold[a].clamp(lo, hi), lo, hi, peak, out: (n, flips.then_some(n + 1)) });
             joints.push(Joint { title: m.text(&format!("eklem:{}", names[a])).unwrap_or(names[a].clone()), name: names[a].clone(), side: side(&names[a]),
-                part: m.jnt_body()[j] as usize - 1, range: [lo as f32, hi as f32], torque: peak[0].abs().max(peak[1].abs()) as f32 });
+                part: m.jnt_body()[j] as usize - 1, range: [lo as f32, hi as f32], torque: peak[0].abs().max(peak[1].abs()) as f32, neurons: (n, flips.then_some(n + 1)) });
         }
         for mo in &motors {                                       // kas dizininden nöron dizinine
             match mo.out { (n, None) => twin_out[n] = motors[twin_out[n]].out.0, (n, Some(k)) => { twin_out[n] = k; twin_out[k] = n; } }
@@ -112,9 +121,13 @@ impl Body {
         let touch = sensors.iter().zip(&sname).map(|(s, n)| (m.sensor_adr()[*s] as usize, m.sensor_obj()[*s] as usize, side(n))).collect();
         let layout = Layout::new(&twin_in, &twin_out, inter);
 
+        for j in &mut joints { j.neurons = (layout.n_hid() + j.neurons.0, j.neurons.1.map(|k| layout.n_hid() + k)); }
+        // sıfır açıda dünya pozları (ebeveyn dizini hep küçüktür)
+        let mut rests: Vec<Pose> = vec![Pose { pos: [0.0; 3], quat: [1.0, 0.0, 0.0, 0.0] }];
+        for b in 1..m.nbody { let p = chain(&rests[m.body_parent()[b] as usize], v3(&m.body_pos()[b * 3..]), v4(&m.body_quat()[b * 4..])); rests.push(p); }
         let parts = (1..m.nbody).map(|b| Part {
             name: m.name(mj::OBJ_BODY, b).into(), parent: (m.body_parent()[b] > 0).then(|| m.body_parent()[b] as usize - 1), side: side(m.name(mj::OBJ_BODY, b)),
-            rest: Pose { pos: v3(&m.body_pos()[b * 3..]), quat: v4(&m.body_quat()[b * 4..]) }, mass: m.body_mass()[b] as f32,
+            rest: rests[b], mass: m.body_mass()[b] as f32,
             shapes: (0..m.ngeom).filter(|g| m.geom_body()[*g] as usize == b).filter_map(|g| {
                 let s = v3(&m.geom_size()[g * 3..]);
                 let shape = match m.geom_type()[g] {

@@ -18,13 +18,15 @@ pub enum Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side { Left, Right, Middle }
 
-/// Fizikteki bir katı cisim; şekillerin pozu cismin kendi eksenlerindedir.
+/// Fizikteki bir katı cisim. `rest`: bütün eklemler sıfır açıdayken cismin DÜNYA pozu (ebeveynine göre değil);
+/// `shapes`: temas ve görünüş şekillerinin hepsi, dosyadaki sırayla, cismin kendi eksenlerinde.
 #[derive(Clone, Debug)]
 pub struct Part { pub name: String, pub parent: Option<usize>, pub side: Side, pub rest: Pose, pub mass: f32, pub shapes: Vec<(Shape, Pose)> }
 
-/// Kaslı bir serbestlik derecesi: bir motor çıkışı.
+/// Kaslı bir serbestlik derecesi; yaylı (kassız) eklemler listede yoktur. `neurons`: kası süren motor nöronu
+/// (spike satırında girişlerden sonraki dizin); orta hat kaslarında ikincisi ters yöne çeker.
 #[derive(Clone, Debug)]
-pub struct Joint { pub name: String, pub title: String, pub side: Side, pub part: usize, pub range: [f32; 2], pub torque: f32 }
+pub struct Joint { pub name: String, pub title: String, pub side: Side, pub part: usize, pub range: [f32; 2], pub torque: f32, pub neurons: (usize, Option<usize>) }
 
 #[derive(Clone, Debug)]
 pub struct Skill { pub key: String, pub title: String, pub blurb: String, pub unit: String }
@@ -41,6 +43,7 @@ pub struct BodyInfo {
     pub inputs: usize, pub neurons: usize, pub groups: Vec<Group>, pub tick_ms: f32,
 }
 
+/// `hue`: aile rengi, renk çemberinde 0..1 (derece değil).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Creature { pub id: u64, pub family: u32, pub hue: f32, pub alive: bool, pub value: f32, pub score: f32 }
 
@@ -48,7 +51,8 @@ pub struct Creature { pub id: u64, pub family: u32, pub hue: f32, pub alive: boo
 #[derive(Clone, Debug, Default)]
 pub struct Focus {
     pub creature: usize,
-    /// Önceki kareden bu yana geçen tikler, sırayla; her tik (inputs + neurons) baytlık 0/1.
+    /// Önceki kareden bu yana geçen tikler, sırayla; her tik (inputs + neurons) baytlık 0/1. Sonuncusu karenin anıdır.
+    /// `first_tick` motorun ömrü boyunca artar, nesil değişince sıfırlanmaz.
     pub first_tick: u64, pub ticks: Vec<Vec<u8>>,
     /// Zar gerilimi / eşik, nöron başına.
     pub membrane: Vec<f32>,
@@ -65,8 +69,10 @@ pub enum Mode { Idle, Watch, Turbo, Champion }
 pub struct Snapshot {
     pub run: u64, pub mode: Mode, pub body: usize, pub skill: usize, pub generation: u32,
     pub time: f32, pub duration: f32, pub paused: bool,
+    /// Simüle edilen toplam süre (s): motorun ömrü boyunca artar, duraklayınca durur. Ekran ara kareleri bununla kurar.
+    pub clock: f64,
     pub creatures: Vec<Creature>,
-    /// creatures.len() * parts.len(), yaratık yaratık.
+    /// creatures.len() * parts.len(), yaratık yaratık. Herkes y = 0 çevresinde koşar; kulvarlara ekran dağıtır.
     pub poses: Vec<Pose>,
     pub focus: Option<Focus>,
     pub gens_per_s: f32, pub support: f32,
@@ -89,7 +95,9 @@ pub struct Ground { pub origin: [f32; 2], pub step: f32, pub nx: usize, pub ny: 
 pub enum Command {
     /// fresh: kaydı yedekle, sıfırdan başla.
     Start { body: usize, skill: usize, fresh: bool },
-    Stop, Pause(bool), Speed(f32), Turbo(bool), PlayChampion(bool), Focus(usize), Rough(bool),
+    Stop, Pause(bool), Speed(f32), Turbo(bool), PlayChampion(bool), Focus(usize),
+    /// Bozuk zemin: yalnız şampiyon tekrarını etkiler, evrim düz zeminde sürer.
+    Rough(bool),
     /// Yaratığa hız darbesi (m/s): kullanıcı dürtmesi. Yalnız şampiyon tekrarında geçerlidir.
     Poke { creature: usize, dv: [f32; 3] },
 }

@@ -2306,6 +2306,7 @@ dependencies = [
  "ab_glyph",
  "bevy",
  "bytemuck",
+ "evrim-core",
  "evrim-kontrat",
  "roxmltree",
 ]

@@ -123,3 +123,49 @@ fn every_body_file_loads_and_runs() {
         assert_eq!(w.brain.cores(), 1, "{key}");
     } }
 }
+/// Ekranın güvendiği tanımlar: dünya ekseninde dinlenme pozu, her kasın kendi motor nöronu, renk 0..1.
+#[test]
+fn screen_contract_holds() {
+    for b in body::all(false) {
+        let mut d = evrim_core::mj::Data::new(&b.model);
+        d.qpos_mut()[7..].fill(0.0);
+        d.forward();
+        for (i, p) in b.info.parts.iter().enumerate() { for k in 0..3 {
+            assert!((d.xpos()[(i + 1) * 3 + k] as f32 - p.rest.pos[k] - (d.xpos()[3 + k] as f32 - b.info.parts[0].rest.pos[k])).abs() < 1e-3 || d.qpos()[3] < 0.9999, "{} {}", b.key, p.name);
+        } }
+        let motor = b.info.groups.last().unwrap();
+        let mut n: Vec<usize> = b.info.joints.iter().flat_map(|j| [Some(j.neurons.0), j.neurons.1]).flatten().map(|n| n + b.info.inputs).collect();
+        n.sort();
+        assert_eq!(n, (motor.start..motor.start + motor.len).collect::<Vec<_>>(), "{}", b.key);
+        assert_eq!(b.info.joints.len(), b.motors.len());
+        assert!(b.info.parts.iter().map(|p| p.shapes.len()).sum::<usize>() > b.info.parts.len());
+    }
+    assert!((0..200).all(|i| (0.0..1.0).contains(&Population::hue(i))));
+}
+/// Bir beynin tikleri, sonraki neslin yaratığına yazılmaz; tik numarası ve saat nesiller boyunca artar.
+#[test]
+fn ticks_stay_with_their_brain() {
+    let dir = temp("nesil");
+    let mut e = Simulation::at(dir.clone(), stand);
+    e.send(Command::Start { body: 0, skill: 0, fresh: true });
+    e.send(Command::Speed(32.0));
+    let (mut end, mut clock, mut gen_) = (0, 0.0, 1);
+    wait(&mut e, |s| {
+        if s.mode != Mode::Watch { return false; }
+        let f = s.focus.as_ref().unwrap();
+        assert!(f.first_tick >= end && s.clock >= clock);
+        // yeni nesilde en çok kendi süresi kadar tik vardır
+        assert!(f.ticks.len() as f32 <= s.time * 1000.0 / 1.9 + 9.0, "{} tik, {} s", f.ticks.len(), s.time);
+        (end, clock, gen_) = (f.first_tick + f.ticks.len() as u64, s.clock, s.generation);
+        gen_ >= 3
+    });
+    // şampiyon izlenirken turbo gerçekten turboya geçer
+    e.send(Command::PlayChampion(true));
+    wait(&mut e, |s| s.mode == Mode::Champion);
+    e.send(Command::Turbo(true));
+    wait(&mut e, |s| s.mode == Mode::Turbo && s.generation > gen_);
+    drop(e);
+    // turboda kapanış koşuyu kaybetmez
+    assert!(Simulation::at(dir.clone(), stand).saved(0, 0).unwrap().stats.len() as u32 >= gen_);
+    std::fs::remove_dir_all(dir).unwrap();
+}

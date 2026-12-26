@@ -1,7 +1,7 @@
 //! Arayüz: emaye tabela. Petrol mavisi levha, kırık beyaz çizgi ve yazı, sarı ile kiremit vurgu.
 //! Görünüm değişince ağaç baştan kurulur; akan sayılar yalnız değişen metni günceller.
 use crate::{brain::*, camera::Rig, herd::Skins, sim::*, state::*};
-use bevy::{picking::hover::Hovered, prelude::*, render::storage::ShaderBuffer, text::{FontSize, FontSource, LineBreak, TextLayout}, ui::UiScale, ui_widgets::{Activate, Button}, window::{MonitorSelection, PrimaryWindow, WindowMode}};
+use bevy::{picking::{events::PointerClick, hover::Hovered, pointer::PointerButton}, prelude::*, render::storage::ShaderBuffer, text::{FontSize, FontSource, LineBreak, TextLayout}, ui::UiScale, ui_widgets::Button, window::{MonitorSelection, PrimaryWindow, WindowMode}};
 use evrim_kontrat::{Command, *};
 
 pub const PLATE: Color = Color::srgba(0.022, 0.165, 0.215, 0.965);
@@ -10,6 +10,7 @@ const CREAM: Color = Color::srgb(0.955, 0.925, 0.850);
 const DIM: Color = Color::srgb(0.62, 0.71, 0.70);
 const LINE: Color = Color::srgba(0.955, 0.925, 0.850, 0.42);
 const YELLOW: Color = Color::srgb(0.965, 0.745, 0.245);
+const BEST: Color = Color::srgb(0.95, 0.70, 0.25);
 const BRICK: Color = Color::srgb(0.80, 0.27, 0.15);
 
 #[derive(Resource)]
@@ -17,21 +18,22 @@ pub struct Fonts { body: Handle<Font>, medium: Handle<Font>, semi: Handle<Font>,
 #[derive(Component)] struct Root;
 #[derive(Component, Clone)] struct Btn(Act);
 #[derive(Component, Clone, Copy, PartialEq)]
-enum Field { Gen, Clock, Alive, Mode, Record, RecordBy, Name(usize), Val(usize), Spikes, Synops, Energy, Rate, Who, Top, Note(usize), Turbo, TurboSub, Tag, SpeedT }
+enum Field { Gen, Clock, Alive, Mode, Record, RecordBy, Name(usize), Val(usize), Spikes, Synops, Energy, Rate, Who, Top, Note(usize), Turbo, TurboSub, Tag, SpeedT, Toast, Support }
 /// Sıradaki kaçıncı yaratık: tıklanınca o an o sırada olan seçilir.
 #[derive(Component)] struct Rank(usize);
 #[derive(Component)] struct ClockBar;
 #[derive(Component)] struct Dot(usize);
 #[derive(Component)] struct TagNode;
+#[derive(Component)] struct ToastNode;
 #[derive(Component)] struct MuscleNode;
 #[derive(Resource, Default)] struct Muscle(Handle<ShaderBuffer>);
 #[derive(Resource, Default, PartialEq, Clone)]
-struct View { menu: bool, help: bool, panels: bool, turbo: bool, champ: bool, ask: bool, body: usize, skill: usize, rev: u32, runs: u64, quality: Option<Quality>, ready: bool }
+struct View { menu: bool, help: bool, panels: bool, brain: bool, turbo: bool, champ: bool, ask: bool, body: usize, skill: usize, rev: u32, runs: u64, quality: Option<Quality>, ready: bool }
 
 pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(BrainPlugin).init_resource::<View>().add_observer(click).add_systems(PreStartup, load).add_systems(Update, (scale, build, buttons, fields, tag, muscles).chain().in_set(Step::Hud));
+        app.add_plugins(BrainPlugin).init_resource::<View>().add_observer(click).add_systems(PreStartup, load).add_systems(Update, (scale, news, build, buttons, fields, tag, muscles).chain().in_set(Step::Hud));
     }
 }
 fn load(mut c: Commands, mut fonts: ResMut<Assets<Font>>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
@@ -59,7 +61,7 @@ pub fn keys(k: Res<ButtonInput<KeyCode>>, ui: Res<Ui>, mut a: MessageWriter<Act>
         return;
     }
     if let Some(d) = digit { a.write(Act::Speed([0.1, 0.25, 0.5, 1.0, 2.0][d])); }
-    for (key, act) in [(Space, Act::Pause), (Tab, Act::Turbo), (KeyR, Act::Champion), (KeyT, Act::Rough), (KeyL, Act::Leader), (KeyP, Act::Panels), (KeyD, Act::Poke)] { if k.just_pressed(key) { a.write(act); } }
+    for (key, act) in [(Space, Act::Pause), (Tab, Act::Turbo), (KeyR, Act::Champion), (KeyT, Act::Rough), (KeyL, Act::Leader), (KeyP, Act::Panels), (KeyB, Act::Brain), (KeyD, Act::Poke)] { if k.just_pressed(key) { a.write(act); } }
     if k.just_pressed(Escape) { a.write(if ui.help { Act::Help } else { Act::Menu }); }
 }
 
@@ -69,17 +71,25 @@ pub fn act(mut acts: MessageReader<Act>, sim: Res<Sim>, mut ui: ResMut<Ui>, mut 
         match a.clone() {
             Act::Body(b) => { ui.body = b; ui.skill = 0; ui.ask_fresh = false; }
             Act::Skill(s) => { ui.skill = s; ui.ask_fresh = false; }
-            Act::AskFresh => ui.ask_fresh ^= true,
+            Act::AskFresh(on) => ui.ask_fresh = on,
             Act::Start(fresh) => {
+                // Motorun hızı, zemini ve turbosu önceki koşudan kalmasın.
+                for c in [Command::Turbo(false), Command::Rough(false), Command::Speed(1.0)] { sim.send(c); }
                 sim.send(Command::Start { body: ui.body, skill: ui.skill, fresh });
-                *ui = Ui { menu: false, body: ui.body, skill: ui.skill, panels: ui.panels, ..default() };
+                *ui = Ui { menu: false, body: ui.body, skill: ui.skill, panels: ui.panels, brain: ui.brain, ..default() };
             }
             Act::Menu => { sim.send(Command::Stop); ui.menu = true; ui.help = false; ui.picked = None; ui.focus = None; }
             Act::Help => ui.help ^= true,
             Act::Panels => ui.panels ^= true,
+            Act::Brain => { ui.brain = !(ui.brain && ui.panels); ui.panels = true; }
             Act::Pause => { ui.paused ^= true; sim.send(Command::Pause(ui.paused)); }
-            Act::Turbo => { let on = sim.mode() != Mode::Turbo; ui.picked = None; sim.send(Command::Turbo(on)); }
-            Act::Champion => { let on = sim.mode() != Mode::Champion; ui.picked = None; sim.send(Command::PlayChampion(on)); }
+            Act::Turbo => { let on = sim.mode() != Mode::Turbo; ui.picked = None; go(&sim, &mut ui); sim.send(Command::Turbo(on)); }
+            Act::Champion => {
+                let on = sim.mode() != Mode::Champion;
+                if on && sim.progress.champion.is_none() { ui.say("Henüz şampiyon yok: ilk nesil bitince seçilir", 4.0); continue; }
+                ui.picked = None; go(&sim, &mut ui); sim.send(Command::PlayChampion(on));
+            }
+            Act::Rough if sim.mode() != Mode::Champion => ui.say("Engebeli zemin şampiyon tekrarında denenir: önce R", 4.0),
             Act::Rough => { ui.rough ^= true; sim.send(Command::Rough(ui.rough)); }
             Act::Speed(s) => { ui.speed = s; sim.send(Command::Speed(s)); }
             Act::Leader => ui.picked = None,
@@ -88,12 +98,34 @@ pub fn act(mut acts: MessageReader<Act>, sim: Res<Sim>, mut ui: ResMut<Ui>, mut 
                 // Yön: bakılan taraftan yana ve hafif yukarı.
                 let s = if rig.yaw.sin() > 0.0 { 1.0 } else { -1.0 };
                 sim.send(Command::Poke { creature: ui.focus.unwrap_or(0), dv: [0.0, 1.2 * s, 0.25] });
-            },
+                ui.say("Dürtüldü: yana 1,2 m/s", 1.4);
+            } else { ui.say("Dürtmek için önce şampiyonu izle: R", 4.0); },
             Act::Quality => *quality = quality.next(),
             Act::Fullscreen => for mut w in &mut win { w.mode = if w.mode == WindowMode::Windowed { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed }; },
             Act::Quit => { exit.write(AppExit::Success); }
         }
     }
+}
+
+/// Duraklatılmışken kip değişirse sürer.
+fn go(sim: &Sim, ui: &mut Ui) { if ui.paused { ui.paused = false; sim.send(Command::Pause(false)); } }
+/// Nesil sonu ve dönüm noktaları kısa bir iletiyle duyurulur; kenara alınan kayıt da buradan söylenir.
+fn news(sim: Res<Sim>, mut ui: ResMut<Ui>, time: Res<Time>, mut seen: Local<(u64, usize, u32)>, mut q: Query<&mut Visibility, With<ToastNode>>) {
+    if let Some(c) = sim.cur.as_ref().filter(|c| !ui.menu && c.mode != Mode::Idle) {
+        let (notes, last) = (&sim.progress.notes, sim.progress.stats.last());
+        if c.run != seen.0 {
+            *seen = (c.run, notes.len(), c.generation);
+            if let Some(n) = notes.last().filter(|n| n.0 == 1 && c.generation == 1) { let t = n.1.clone(); ui.say(t, 12.0); }
+        } else if notes.len() > seen.1 { seen.1 = notes.len(); let n = notes.last().unwrap(); ui.say(format!("{}. nesil: {}", n.0, n.1), 7.0); }
+        else if c.generation != seen.2 && c.mode == Mode::Watch {
+            if let Some(l) = last.filter(|l| l.generation + 1 == c.generation) { ui.say(format!("{}. nesil bitti · en iyi {} {}", l.generation, num(l.best, 1), unit(&sim)), 3.0); }
+            seen.2 = c.generation;
+        }
+    }
+    let ui = ui.bypass_change_detection();
+    if let Some(t) = &mut ui.toast { t.1 -= time.delta_secs(); if t.1 <= 0.0 { ui.toast = None; } }
+    let want = if ui.toast.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+    for mut v in &mut q { if *v != want { *v = want; } }
 }
 
 // ---- Yapı taşları ----
@@ -137,7 +169,7 @@ fn scale(mut s: ResMut<UiScale>, cam: Query<&Camera>) {
 fn build(mut commands: Commands, ui: Res<Ui>, sim: Res<Sim>, br: Res<Brain>, fo: Res<Fonts>, mut view: ResMut<View>, roots: Query<Entity, With<Root>>, q: Res<Quality>, skins: Res<Skins>, muscle: Res<Muscle>,
     mut sm: ResMut<Assets<StripMat>>, mut cm: ResMut<Assets<ChipMat>>, mut gm: ResMut<Assets<ChartMat>>) {
     let mode = sim.mode();
-    let v = View { menu: ui.menu, help: ui.help, panels: ui.panels, turbo: mode == Mode::Turbo, champ: mode == Mode::Champion, ask: ui.ask_fresh, body: ui.body, skill: ui.skill, rev: br.layout_rev, runs: sim.cur.as_ref().map_or(0, |c| c.run), quality: Some(*q), ready: skins.ready(ui.body) };
+    let v = View { menu: ui.menu, help: ui.help, panels: ui.panels, brain: ui.brain, turbo: mode == Mode::Turbo, champ: mode == Mode::Champion, ask: ui.ask_fresh, body: ui.body, skill: ui.skill, rev: br.layout_rev, runs: sim.cur.as_ref().map_or(0, |c| c.run), quality: Some(*q), ready: skins.ready(ui.body) };
     if *view == v { return; }
     *view = v.clone();
     for e in &roots { commands.entity(e).despawn(); }
@@ -147,20 +179,34 @@ fn build(mut commands: Commands, ui: Res<Ui>, sim: Res<Sim>, br: Res<Brain>, fo:
         else if v.turbo { turbo(p, fo, gm.add(ChartMat { data: br.chart.clone() })); hints(p, fo, &v); }
         else {
             if ui.panels {
-                status(p, fo, &v);
-                let has_leaders = !v.champ;
-                if has_leaders { leaders(p, fo); }
-                side(p, fo, &sim, &br, cm.add(ChipMat { data: br.chip.clone() }), cm.add(ChipMat { data: muscle.0.clone() }), gm.add(ChartMat { data: br.chart.clone() }));
-                strip(p, fo, &sim, &br, sm.add(StripMat { data: br.strip.clone() }));
+                let mut n = col(12.0);
+                n.position_type = PositionType::Absolute; n.left = px(24); n.top = px(22); n.width = px(330);
+                p.spawn(n).with_children(|p| {
+                    status(p, fo, &v, gm.add(ChartMat { data: br.chart.clone() }));
+                    if !ui.brain { mini(p, fo, sm.add(StripMat { data: br.mini.clone() })); } else if !v.champ { leaders(p, fo); }
+                });
+                if ui.brain { board(p, fo, &sim, &br, sm.add(StripMat { data: br.strip.clone() }), cm.add(ChipMat { data: br.chip.clone() }), cm.add(ChipMat { data: muscle.0.clone() })); }
             }
             tag_node(p, fo);
             hints(p, fo, &v);
         }
+        if !ui.menu { toast(p, fo); }
         if ui.help { help(p, fo, ui.menu); }
         if cfg!(feature = "demo") { p.spawn((Node { padding: UiRect::axes(px(12), px(5)), border_radius: BorderRadius::all(px(6)), ..abs(px(24), auto(), auto(), px(14)) }, BackgroundColor(BRICK))).with_children(|p| text(p, &fo.semi, 17.0, CREAM, "SAHTE MOTOR: hareket ve spike'lar uydurma")); }
     });
 }
 
+/// Gövde dosyalarının tanıtımı ileride öğrenilecek becerileri de sayıyor; menü yalnız bugün olanı söyler.
+fn blurb(b: &BodyInfo) -> String {
+    match b.key.as_str() {
+        "insansi" => "Gerçek ölçülü bir insan: iki ayak, yüksek ağırlık merkezi, en zor denge.",
+        "raptor" => "Kuyruğuyla dengelenen iki ayaklı yırtıcı; bileği yerden yüksek, parmak ucunda durur.",
+        "dortayakli" => "Kurt köpeği ölçülerinde: esnek bel, dört yaylı pati.",
+        "kanguru" => "Kirişleri yay gibi çalışır; dururken kuyruğuna yaslanır.",
+        "tirtil" => "Sekiz halkalı dev tırtıl; ilerlemek için boğumlarını dalgalandırması gerekir.",
+        _ => return b.blurb.clone(),
+    }.into()
+}
 fn menu(p: &mut Kids, fo: &Fonts, sim: &Sim, ui: &Ui, ready: bool, q: Quality) {
     plate(p, Node { width: px(560), ..abs(px(54), px(46), auto(), auto()) }, 26.0, |p| {
         text(p, &fo.bold, 128.0, CREAM, "EVRİM");
@@ -184,7 +230,7 @@ fn menu(p: &mut Kids, fo: &Fonts, sim: &Sim, ui: &Ui, ready: bool, q: Quality) {
     });
     let b = &sim.bodies[ui.body];
     plate(p, Node { width: px(560), ..abs(px(54), px(664), auto(), auto()) }, 24.0, |p| {
-        para(p, &fo.medium, 22.0, CREAM, b.blurb.clone(), 500.0);
+        para(p, &fo.medium, 22.0, CREAM, blurb(b), 500.0);
         p.spawn(Node { height: px(8), ..default() });
         text(p, &fo.body, 18.0, DIM, format!("{} parça · {} kas · {} nöron · {} duyu", b.parts.len(), b.joints.len(), b.neurons, b.inputs));
         p.spawn(Node { height: px(14), ..default() });
@@ -202,11 +248,11 @@ fn menu(p: &mut Kids, fo: &Fonts, sim: &Sim, ui: &Ui, ready: bool, q: Quality) {
         if ui.ask_fresh {
             para(p, &fo.medium, 20.0, CREAM, "Kayıt yedeklenip sıfırdan başlanacak.", 500.0);
             p.spawn(Node { height: px(10), ..default() });
-            p.spawn(row(12.0)).with_children(|p| { button(p, fo, "Sıfırdan başlat", Act::Start(true), true); button(p, fo, "Vazgeç", Act::AskFresh, false); });
+            p.spawn(row(12.0)).with_children(|p| { button(p, fo, "Sıfırdan başlat", Act::Start(true), true); button(p, fo, "Vazgeç", Act::AskFresh(false), false); });
         } else {
             p.spawn(row(12.0)).with_children(|p| {
                 button(p, fo, if saved.is_some() { "Devam et" } else { "Başla" }, Act::Start(false), true);
-                if saved.is_some() { button(p, fo, "Sıfırdan başla", Act::AskFresh, false); }
+                if saved.is_some() { button(p, fo, "Sıfırdan başla", Act::AskFresh(true), false); }
             });
         }
     });
@@ -222,23 +268,41 @@ fn keyline(p: &mut Kids, fo: &Fonts, k: &[(&str, &str)]) {
 fn hints(p: &mut Kids, fo: &Fonts, v: &View) {
     let q = format!("görüntü: {}", v.quality.unwrap().title());
     let mut k: Vec<(&str, &str)> = vec![("Boşluk", "duraklat"), ("Tab", if v.turbo { "izlemeye dön" } else { "turbo" }), ("1-5", "hız"), ("R", if v.champ { "popülasyona dön" } else { "şampiyon" })];
-    if v.champ { k.push(("D", "dürt")); }
-    if !v.turbo { k.extend([("T", "engebe"), ("tık", "seç"), ("L", "lider"), ("P", "paneller")]); }
+    if v.champ { k.extend([("D", "dürt"), ("T", "engebe")]); } else if !v.turbo { k.push(("tık", "seç")); }
+    if !v.turbo { k.push(("B", if v.brain { "sade görünüm" } else { "beyin" })); }
     k.extend([("H", "yardım"), ("Q", &q), ("Esc", "menü")]);
     keyline(p, fo, &k);
 }
 
-fn status(p: &mut Kids, fo: &Fonts, v: &View) {
-    plate(p, Node { width: px(330), ..abs(px(24), px(22), auto(), auto()) }, 18.0, |p| {
+fn status(p: &mut Kids, fo: &Fonts, v: &View, chart: Handle<ChartMat>) {
+    plate(p, Node { width: percent(100), ..default() }, 18.0, |p| {
         p.spawn(between()).with_children(|p| { live(p, &fo.cond, 21.0, DIM, Field::Mode); live(p, &fo.cond, 21.0, YELLOW, Field::SpeedT); });
-        p.spawn(Node { align_items: AlignItems::Baseline, ..row(12.0) }).with_children(|p| { live(p, &fo.bold, 84.0, CREAM, Field::Gen); p.spawn(Node { margin: UiRect::bottom(px(12)), align_self: AlignSelf::FlexEnd, ..default() }).with_children(|p| text(p, &fo.cond, 30.0, DIM, if v.champ { "nesilden şampiyon" } else { "nesil" })); });
+        p.spawn(Node { align_items: AlignItems::Baseline, ..row(12.0) }).with_children(|p| { live(p, &fo.bold, 84.0, CREAM, Field::Gen); p.spawn(Node { margin: UiRect::bottom(px(12)), align_self: AlignSelf::FlexEnd, ..default() }).with_children(|p| text(p, &fo.cond, 30.0, DIM, if v.champ { "nesilden" } else { "nesil" })); });
         p.spawn((Node { width: percent(100), height: px(6), border_radius: BorderRadius::all(px(3)), ..default() }, BackgroundColor(Color::srgba(0.95, 0.92, 0.85, 0.16)))).with_children(|p| { p.spawn((ClockBar, Node { width: percent(0), height: percent(100), border_radius: BorderRadius::all(px(3)), ..default() }, BackgroundColor(YELLOW))); });
         p.spawn(Node { margin: UiRect::top(px(7)), ..between() }).with_children(|p| { live(p, &fo.medium, 19.0, CREAM, Field::Clock); live(p, &fo.medium, 19.0, CREAM, Field::Alive); });
+        live(p, &fo.body, 16.0, DIM, Field::Support);
         p.spawn(Node { margin: UiRect::top(px(8)), align_items: AlignItems::Baseline, ..between() }).with_children(|p| { live(p, &fo.cond, 27.0, YELLOW, Field::Record); live(p, &fo.body, 17.0, DIM, Field::RecordBy); });
+        p.spawn((Node { width: percent(100), height: px(74), margin: UiRect::top(px(8)), ..default() }, MaterialNode(chart)));
+        p.spawn(Node { margin: UiRect::top(px(4)), ..between() }).with_children(|p| { p.spawn(row(12.0)).with_children(|p| { text(p, &fo.semi, 15.0, BEST, "en iyi"); text(p, &fo.semi, 15.0, GROUP_COL[0], "ortalama"); }); live(p, &fo.body, 15.0, DIM, Field::Top); });
+    });
+}
+/// Sakin görünümün beyin levhası: izlenen yaratığın yalnız motor nöronları.
+fn mini(p: &mut Kids, fo: &Fonts, mat: Handle<StripMat>) {
+    plate(p, Node { width: percent(100), ..default() }, 18.0, |p| {
+        p.spawn(Node { margin: UiRect::bottom(px(6)), ..between() }).with_children(|p| {
+            text(p, &fo.cond, 19.0, DIM, "KASLARA GİDEN SPIKE'LAR");
+            p.spawn(row(6.0)).with_children(|p| { text(p, &fo.cond, 18.0, YELLOW, "B"); text(p, &fo.body, 16.0, CREAM, "beyin"); });
+        });
+        p.spawn((Node { width: percent(100), height: px(118), ..default() }, MaterialNode(mat)));
+    });
+}
+fn toast(p: &mut Kids, fo: &Fonts) {
+    p.spawn(Node { width: percent(100), justify_content: JustifyContent::Center, ..abs(px(0), px(24), auto(), auto()) }).with_children(|p| {
+        p.spawn((ToastNode, Node { padding: UiRect::axes(px(20), px(8)), border: UiRect::all(px(1.5)), border_radius: BorderRadius::all(px(7)), ..default() }, BackgroundColor(PLATE), BorderColor::all(LINE), Visibility::Hidden)).with_children(|p| live(p, &fo.medium, 21.0, CREAM, Field::Toast));
     });
 }
 fn leaders(p: &mut Kids, fo: &Fonts) {
-    plate(p, Node { width: px(330), ..abs(px(24), px(272), auto(), auto()) }, 16.0, |p| {
+    plate(p, Node { width: percent(100), ..default() }, 16.0, |p| {
         p.spawn(Node { margin: UiRect::bottom(px(4)), ..between() }).with_children(|p| text(p, &fo.cond, 19.0, DIM, "ÖNDEKİLER"));
         for i in 0..5 { p.spawn((Button, Hovered::default(), Node { padding: UiRect::axes(px(6), px(2)), border_radius: BorderRadius::all(px(4)), ..between() }, BackgroundColor(Color::NONE), Rank(i))).with_children(|p| {
             p.spawn(row(10.0)).with_children(|p| { p.spawn((Dot(i), Node { width: px(11), height: px(11), border_radius: BorderRadius::all(px(6)), ..default() }, BackgroundColor(DIM))); live(p, &fo.medium, 19.0, CREAM, Field::Name(i)); });
@@ -246,74 +310,78 @@ fn leaders(p: &mut Kids, fo: &Fonts) {
         }); }
     });
 }
-const SIDE: f32 = 432.0;
-fn side(p: &mut Kids, fo: &Fonts, sim: &Sim, br: &Brain, chip: Handle<ChipMat>, muscle: Handle<ChipMat>, chart: Handle<ChartMat>) {
+/// Beyin görünümü: altta tek pano. Solda spike akışı, ortada çip, sağda kaslar; yaratık üstte açıkta kalır.
+fn board(p: &mut Kids, fo: &Fonts, sim: &Sim, br: &Brain, strip: Handle<StripMat>, chip: Handle<ChipMat>, muscle: Handle<ChipMat>) {
     let Some(b) = sim.body() else { return };
-    let mut n = col(12.0);
-    n.position_type = PositionType::Absolute; n.right = px(24); n.top = px(22); n.width = px(SIDE);
-    p.spawn(n).with_children(|p| {
-        plate(p, Node { width: percent(100), ..default() }, 15.0, |p| {
-            p.spawn(between()).with_children(|p| { text(p, &fo.cond, 19.0, DIM, "İLERLEME"); p.spawn(row(14.0)).with_children(|p| { live(p, &fo.body, 16.0, DIM, Field::Top); text(p, &fo.semi, 16.0, Color::srgb(0.95, 0.70, 0.25), "en iyi"); text(p, &fo.semi, 16.0, GROUP_COL[0], "ortalama"); }); });
-            p.spawn((Node { width: percent(100), height: px(104), margin: UiRect::vertical(px(6)), ..default() }, MaterialNode(chart)));
-            live(p, &fo.medium, 17.0, CREAM, Field::Note(0));
+    const H: f32 = MUSCLE_H;
+    plate(p, abs(px(24), auto(), px(24), px(56)), 18.0, |p| { p.spawn(Node { width: percent(100), column_gap: px(30), ..default() }).with_children(|p| {
+        // spike akışı
+        p.spawn(Node { flex_grow: 1.0, flex_basis: px(0), ..col(8.0) }).with_children(|p| {
+            p.spawn(between()).with_children(|p| {
+                p.spawn(Node { align_items: AlignItems::Baseline, ..row(14.0) }).with_children(|p| { text(p, &fo.cond, 20.0, CREAM, "SPIKE AKIŞI"); text(p, &fo.body, 16.0, DIM, format!("her satır bir nöron, her çubuk bir spike · son {} saniye, sağ kenar şimdi", num(COLS as f32 * b.tick_ms / 1000.0, 1))); });
+                live(p, &fo.semi, 18.0, YELLOW, Field::Who);
+            });
+            p.spawn(Node { width: percent(100), height: px(H), column_gap: px(12), ..default() }).with_children(|p| {
+                p.spawn(Node { width: px(78), height: percent(100), flex_shrink: 0.0, ..default() }).with_children(|p| for x in &br.bands {
+                    let y = (x.y[0] + x.y[1]) * 0.5 * H - 11.0;
+                    p.spawn(Node { width: percent(100), justify_content: JustifyContent::FlexEnd, column_gap: px(6), ..abs(auto(), px(y), px(0), auto()) }).with_children(|p| { text(p, &fo.semi, 17.0, GROUP_COL[x.col], x.title.clone()); text(p, &fo.body, 17.0, DIM, x.len.to_string()); });
+                });
+                p.spawn((Node { flex_grow: 1.0, height: percent(100), ..default() }, MaterialNode(strip)));
+            });
         });
-        plate(p, Node { width: percent(100), ..default() }, 15.0, |p| {
-            p.spawn(between()).with_children(|p| { text(p, &fo.cond, 19.0, DIM, "ÇİP"); text(p, &fo.body, 16.0, DIM, format!("Loihi 1 benzetimi · {} nöron · tik {} ms", b.neurons, num(b.tick_ms, 0))); });
-            p.spawn((Node { width: percent(100), height: px(172), margin: UiRect::top(px(8)), ..default() }, MaterialNode(chip)));
-            p.spawn(Node { margin: UiRect::vertical(px(6)), column_gap: px(14), ..default() }).with_children(|p| for x in br.bands.iter().filter(|x| !x.bar) {
-                p.spawn(row(5.0)).with_children(|p| { p.spawn((Node { width: px(9), height: px(9), ..default() }, BackgroundColor(GROUP_COL[x.col]))); text(p, &fo.body, 16.0, CREAM, format!("{} {}", x.title, x.len)); });
+        // çip
+        p.spawn(Node { width: px(CHIP[0]), flex_shrink: 0.0, ..col(8.0) }).with_children(|p| {
+            p.spawn(between()).with_children(|p| { text(p, &fo.cond, 20.0, CREAM, "ÇİP"); text(p, &fo.body, 16.0, DIM, format!("Loihi 1 benzetimi · {} nöron", b.neurons)); });
+            p.spawn((Node { width: px(CHIP[0]), height: px(CHIP[1]), ..default() }, MaterialNode(chip)));
+            p.spawn(row(12.0)).with_children(|p| for (c, t) in [(0, format!("Duyu {}", b.inputs))].into_iter().chain(br.bands.iter().filter(|x| !x.bar).map(|x| (x.col, x.title.clone()))) {
+                p.spawn(row(5.0)).with_children(|p| { p.spawn((Node { width: px(9), height: px(9), ..default() }, BackgroundColor(GROUP_COL[c]))); text(p, &fo.body, 15.0, CREAM, t); });
             });
             p.spawn(between()).with_children(|p| for (f, t) in [(Field::Spikes, "spike"), (Field::Synops, "sinaps olayı"), (Field::Rate, "nöron başına"), (Field::Energy, "enerji (tahmin)")] {
-                p.spawn(col(0.0)).with_children(|p| { live(p, &fo.cond, 25.0, CREAM, f); text(p, &fo.body, 15.0, DIM, t); });
+                p.spawn(col(0.0)).with_children(|p| { live(p, &fo.cond, 22.0, CREAM, f); text(p, &fo.body, 14.0, DIM, t); });
             });
         });
-        if !br.muscles.is_empty() {
-            let h = (326.0 / br.muscles.len() as f32).clamp(14.0, 23.0);
-            plate(p, Node { width: percent(100), ..default() }, 15.0, |p| {
-                p.spawn(Node { margin: UiRect::bottom(px(4)), ..between() }).with_children(|p| { text(p, &fo.body, 16.0, DIM, "sol"); text(p, &fo.cond, 19.0, DIM, "KASLAR"); text(p, &fo.body, 16.0, DIM, "sağ"); });
-                p.spawn(Node { width: percent(100), height: px(h * br.muscles.len() as f32), ..default() }).with_children(|p| {
-                    p.spawn((MuscleNode, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }, MaterialNode(muscle)));
-                    let mut c = col(0.0); c.width = percent(100); c.align_items = AlignItems::Center;
-                    p.spawn(c).with_children(|p| for m in &br.muscles { p.spawn(Node { height: px(h), align_items: AlignItems::Center, ..default() }).with_children(|p| text(p, &fo.body, (h * 0.84).min(17.0), CREAM, m.0.clone())); });
+        // kaslar
+        p.spawn(Node { width: px(372), flex_shrink: 0.0, ..col(8.0) }).with_children(|p| {
+            p.spawn(between()).with_children(|p| { text(p, &fo.cond, 20.0, CREAM, "KASLAR"); text(p, &fo.body, 16.0, DIM, "üstte komut, altta harcanan tork"); });
+            p.spawn(Node { width: percent(100), height: px(H), ..default() }).with_children(|p| {
+                p.spawn((MuscleNode, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }, MaterialNode(muscle)));
+                let h = row_h(&br.muscles);
+                let mut c = col(0.0); c.width = percent(100);
+                p.spawn(c).with_children(|p| for s in &br.muscles {
+                    let side = |p: &mut Kids, t: &str| { p.spawn(Node { width: percent(27), justify_content: JustifyContent::Center, ..default() }).with_children(|p| text(p, &fo.body, 15.0, DIM, t)); };
+                    p.spawn(Node { width: percent(100), height: px(HEAD_H), align_items: AlignItems::Center, justify_content: if s.paired { JustifyContent::SpaceBetween } else { JustifyContent::FlexStart }, ..default() })
+                        .with_children(|p| { if s.paired { side(p, "sol"); } text(p, &fo.cond, 17.0, YELLOW, s.title); if s.paired { side(p, "sağ"); } });
+                    for m in &s.rows { p.spawn(Node { width: percent(if s.paired { 100 } else { 43 }), height: px(h), align_items: AlignItems::Center, justify_content: if s.paired { JustifyContent::Center } else { JustifyContent::FlexStart }, ..default() }).with_children(|p| text(p, &fo.body, (h * 0.86).min(16.0), CREAM, m.0.clone())); }
                 });
             });
-        }
-    });
-}
-fn strip(p: &mut Kids, fo: &Fonts, sim: &Sim, br: &Brain, mat: Handle<StripMat>) {
-    let Some(b) = sim.body() else { return };
-    const H: f32 = 196.0;
-    plate(p, abs(px(24), auto(), px(24.0 + SIDE + 14.0), px(56)), 15.0, |p| {
-        p.spawn(Node { margin: UiRect::bottom(px(6)), ..between() }).with_children(|p| {
-            p.spawn(Node { align_items: AlignItems::Baseline, ..row(14.0) }).with_children(|p| { text(p, &fo.cond, 19.0, DIM, "SPIKE AKIŞI"); text(p, &fo.body, 16.0, DIM, format!("her çizgi bir spike · son {} saniye", num(COLS as f32 * b.tick_ms / 1000.0, 1))); });
-            live(p, &fo.semi, 19.0, CREAM, Field::Who);
         });
-        p.spawn(Node { width: percent(100), height: px(H), column_gap: px(12), ..default() }).with_children(|p| {
-            p.spawn(Node { width: px(92), height: percent(100), flex_shrink: 0.0, ..default() }).with_children(|p| for x in &br.bands {
-                let y = (x.y[0] + x.y[1]) * 0.5 * H - 11.0;
-                p.spawn(Node { width: percent(100), justify_content: JustifyContent::FlexEnd, column_gap: px(6), ..abs(auto(), px(y), px(0), auto()) }).with_children(|p| { text(p, &fo.semi, 17.0, GROUP_COL[x.col], x.title.clone()); text(p, &fo.body, 17.0, DIM, x.len.to_string()); });
-            });
-            p.spawn((Node { flex_grow: 1.0, height: percent(100), ..default() }, MaterialNode(mat)));
-        });
-    });
+    }); });
 }
 fn turbo(p: &mut Kids, fo: &Fonts, chart: Handle<ChartMat>) {
     p.spawn(Node { width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
         plate(p, Node { width: px(1080), ..default() }, 34.0, |p| {
             p.spawn(between()).with_children(|p| { text(p, &fo.cond, 24.0, YELLOW, "TURBO"); live(p, &fo.medium, 21.0, DIM, Field::TurboSub); });
             p.spawn(Node { align_items: AlignItems::Baseline, ..between() }).with_children(|p| {
-                p.spawn(Node { align_items: AlignItems::Baseline, ..row(18.0) }).with_children(|p| { live(p, &fo.bold, 150.0, CREAM, Field::Gen); p.spawn(Node { margin: UiRect::bottom(px(20)), align_self: AlignSelf::FlexEnd, ..default() }).with_children(|p| text(p, &fo.cond, 44.0, DIM, "nesil")); });
+                p.spawn(Node { align_items: AlignItems::Baseline, ..row(18.0) }).with_children(|p| { live(p, &fo.bold, 124.0, CREAM, Field::Gen); p.spawn(Node { margin: UiRect::bottom(px(20)), align_self: AlignSelf::FlexEnd, ..default() }).with_children(|p| text(p, &fo.cond, 44.0, DIM, "nesil")); });
                 p.spawn(Node { align_items: AlignItems::FlexEnd, ..col(2.0) }).with_children(|p| { live(p, &fo.bold, 62.0, YELLOW, Field::Record); live(p, &fo.body, 20.0, DIM, Field::RecordBy); });
             });
-            p.spawn((Node { width: percent(100), height: px(270), margin: UiRect::vertical(px(12)), ..default() }, MaterialNode(chart)));
-            p.spawn(between()).with_children(|p| { live(p, &fo.medium, 21.0, CREAM, Field::Turbo); p.spawn(row(16.0)).with_children(|p| { live(p, &fo.body, 18.0, DIM, Field::Top); text(p, &fo.semi, 18.0, Color::srgb(0.95, 0.70, 0.25), "en iyi"); text(p, &fo.semi, 18.0, GROUP_COL[0], "ortalama"); }); });
+            p.spawn((Node { width: percent(100), height: px(190), margin: UiRect::vertical(px(8)), ..default() }, MaterialNode(chart)));
+            p.spawn(between()).with_children(|p| { live(p, &fo.medium, 21.0, CREAM, Field::Turbo); p.spawn(row(16.0)).with_children(|p| { live(p, &fo.body, 18.0, DIM, Field::Top); text(p, &fo.semi, 18.0, BEST, "en iyi"); text(p, &fo.semi, 18.0, GROUP_COL[0], "ortalama"); }); });
             p.spawn(Node { height: px(12), ..default() });
             for i in 0..3 { live(p, &fo.medium, 20.0, if i == 0 { CREAM } else { DIM }, Field::Note(i)); }
         });
     });
 }
+const STEM: f32 = 30.0;
 fn tag_node(p: &mut Kids, fo: &Fonts) {
-    p.spawn((TagNode, Node { padding: UiRect::axes(px(11), px(3)), border_radius: BorderRadius::all(px(5)), border: UiRect::all(px(1.5)), ..abs(px(0), px(0), auto(), auto()) }, BackgroundColor(PLATE), BorderColor::all(LINE), Visibility::Hidden)).with_children(|p| live(p, &fo.semi, 18.0, CREAM, Field::Tag));
+    p.spawn((TagNode, Node { padding: UiRect::axes(px(11), px(3)), border_radius: BorderRadius::all(px(5)), border: UiRect::all(px(1.5)), ..abs(px(0), px(0), auto(), auto()) }, BackgroundColor(PLATE), BorderColor::all(LINE), Visibility::Hidden)).with_children(|p| {
+        live(p, &fo.semi, 18.0, CREAM, Field::Tag);
+        // sap: levhayı yaratığın başına bağlar
+        p.spawn(Node { width: px(0), align_items: AlignItems::Center, flex_direction: FlexDirection::Column, ..abs(percent(50), percent(100), auto(), auto()) }).with_children(|p| {
+            p.spawn((Node { width: px(2), height: px(STEM), flex_shrink: 0.0, ..default() }, BackgroundColor(CREAM.with_alpha(0.75))));
+            p.spawn((Node { width: px(7), height: px(7), flex_shrink: 0.0, border_radius: BorderRadius::all(px(4)), ..default() }, BackgroundColor(YELLOW)));
+        });
+    });
 }
 fn help(p: &mut Kids, fo: &Fonts, menu: bool) {
     p.spawn((Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }, BackgroundColor(Color::srgba(0.02, 0.06, 0.08, 0.55)), GlobalZIndex(10), Hovered::default())).with_children(|p| {
@@ -322,15 +390,15 @@ fn help(p: &mut Kids, fo: &Fonts, menu: bool) {
             p.spawn(Node { height: px(14), ..default() });
             p.spawn(Node { column_gap: px(54), ..default() }).with_children(|p| {
                 p.spawn(Node { width: px(650), ..col(15.0) }).with_children(|p| for (h, t) in [
-                    ("Kimse yürümeyi öğretmez", "Her yaratık rastgele kurulmuş bir spiking beyinle başlar. Süre bitince en iyiler çoğalır, çocukları küçük farklarla doğar, kalanlar elenir. Yürüyüş nesiller içinde kendiliğinden çıkar."),
+                    ("Kimse yürümeyi öğretmez", "Her yaratık rastgele kurulmuş bir spiking beyinle başlar. İlk nesilleri çocuk yürüteci gibi bir askı tutar; ayakta kaldıkça gevşer, sonunda kalkar. Süre bitince en iyiler çoğalır, çocukları küçük farklarla doğar, kalanlar elenir. Yürüyüş nesiller içinde kendiliğinden çıkar."),
                     ("Beyin", "Nöronlar birbirine yalnız spike yollar: ya var ya yok. Kurallar Intel'in Loihi 1 çipindendir, ama bu bir benzetimdir; gerçek çip çalışmaz. Enerji değeri yayımlanmış çip ölçümlerinden hesaplanan bir tahmindir."),
-                    ("Spike akışı", "Alttaki şeritte her satır bir nöron, her çizgi gerçek bir spike'tır; sağ kenar şu andır. Duyu üstte, kaslara giden motor nöronları altta. Dolu çubuk: o bölge yere değiyor."),
-                    ("Çip ve kaslar", "Karenin dolması zar geriliminin eşiğe yaklaşmasıdır; dolunca nöron atar ve kare parlar. Yaratığın ekleminde yanan ışık, o kasın motor nöronunun attığı andır. Kas çubuğu komutu, altındaki ince çizgi harcanan torku gösterir."),
+                    ("Spike akışı", "Her satır bir nöron, her çubuk gerçek bir spike'tır; sağ kenar şu andır. Sade görünümde yalnız kasları süren motor nöronları, B ile açılan beyin görünümünde bütün nöronlar akar. Dolu şerit: o bölge yere değiyor."),
+                    ("Çip ve kaslar", "Karenin dolması zar geriliminin eşiğe yaklaşmasıdır; dolunca nöron atar ve kare parlar. Uzvun içinde ışıyan çizgi, onu oynatan motor nöronunun attığı andır. Kas çubuğu komutu, altındaki ince çizgi harcanan torku gösterir."),
                     ("Zemin", "Kalın beyaz çizgiler 5 metre arayladır. Kırmızı çizgi bu bedenin rekorudur. Giysi ve tüy rengi aileyi gösterir; düşenin rengi solar."),
                 ] { p.spawn(col(2.0)).with_children(|p| { text(p, &fo.cond, 25.0, YELLOW, h); para(p, &fo.body, 19.0, CREAM, t, 650.0); }); });
                 p.spawn(col(7.0)).with_children(|p| {
                     text(p, &fo.cond, 25.0, YELLOW, "Tuşlar");
-                    for (k, t) in [("Boşluk", "duraklat, sürdür"), ("Tab", "turbo: çizmeden hızlı evrim"), ("1 2 3", "ağır çekim: 0,1 · 0,25 · 0,5"), ("4 5", "normal hız, iki kat hız"), ("R", "şampiyonu tek başına izle"), ("D", "şampiyonu dürt"), ("T", "engebeli zemin"), ("Tık", "yaratık seç"), ("L", "yine lideri izle"), ("Sürükle", "kamerayı döndür"), ("Tekerlek", "yaklaş, uzaklaş"), ("P", "panelleri gizle"), ("Q", "görüntü kalitesi"), ("F11", "tam ekran, pencere"), ("Esc", if menu { "çıkış" } else { "menüye dön (kayıt durur)" })] {
+                    for (k, t) in [("Boşluk", "duraklat, sürdür"), ("Tab", "turbo: çizmeden hızlı evrim"), ("1 2 3", "ağır çekim: 0,1 · 0,25 · 0,5"), ("4 5", "normal hız, iki kat hız"), ("R", "şampiyonu tek başına izle"), ("D", "şampiyonu dürt"), ("T", "şampiyona engebeli zemin"), ("Tık", "yaratık seç"), ("L", "yine lideri izle"), ("Sürükle", "kamerayı döndür"), ("Tekerlek", "yaklaş, uzaklaş"), ("B", "beyin görünümü"), ("P", "panelleri gizle"), ("Q", "görüntü kalitesi"), ("F11", "tam ekran, pencere"), ("Esc", if menu { "çıkış" } else { "menüye dön (kayıt durur)" })] {
                         p.spawn(row(12.0)).with_children(|p| { p.spawn(Node { width: px(88), ..default() }).with_children(|p| text(p, &fo.cond, 21.0, CREAM, k)); text(p, &fo.body, 19.0, CREAM, t); });
                     }
                 });
@@ -340,7 +408,9 @@ fn help(p: &mut Kids, fo: &Fonts, menu: bool) {
 }
 
 // ---- Canlı alanlar ----
-fn click(on: On<Activate>, q: Query<&Btn>, r: Query<&Rank>, mut a: MessageWriter<Act>, sim: Res<Sim>) {
+/// Tıklama doğrudan dinlenir: `Activate`, basma ve bırakma aynı kareye düşünce (düşük kare hızı) kayboluyor.
+fn click(on: On<PointerClick>, q: Query<&Btn>, r: Query<&Rank>, mut a: MessageWriter<Act>, sim: Res<Sim>) {
+    if on.button != PointerButton::Primary { return; }
     if let Ok(b) = q.get(on.entity) { a.write(b.0.clone()); }
     if let Ok(k) = r.get(on.entity) && let Some(i) = ranks(&sim).get(k.0) { a.write(Act::Pick(*i)); }
 }
@@ -367,15 +437,17 @@ fn fields(sim: Res<Sim>, ui: Res<Ui>, mut q: Query<(&Field, &mut Text)>, mut bar
     let fo = c.focus.as_ref();
     let name = |i: usize| c.creatures.get(i).map_or(String::new(), |x| format!("{} #{}", family(x.family), x.id));
     for (f, mut t) in &mut q {
-        if !slow && matches!(f, Field::Name(_) | Field::Val(_) | Field::Spikes | Field::Synops | Field::Energy | Field::Rate | Field::Clock | Field::Tag | Field::Alive | Field::Record | Field::RecordBy | Field::Top | Field::Turbo | Field::TurboSub) { continue; }
+        if !slow && matches!(f, Field::Name(_) | Field::Val(_) | Field::Spikes | Field::Synops | Field::Energy | Field::Rate | Field::Clock | Field::Tag | Field::Alive | Field::Support | Field::Record | Field::RecordBy | Field::Top | Field::Turbo | Field::TurboSub) { continue; }
         let s = match *f {
-            Field::Gen => if c.mode == Mode::Champion { pr.champion.as_ref().map_or(0, |x| x.generation) } else { c.generation }.to_string(),
+            Field::Toast => ui.toast.as_ref().map_or(String::new(), |t| t.0.clone()),
+            Field::Gen => format!("{}.", if c.mode == Mode::Champion { pr.champion.as_ref().map_or(0, |x| x.generation) } else { c.generation }),
+            Field::Support => if c.support > 0.001 { format!("askı desteği %{}", num(c.support * 100.0, 0)) } else { "desteksiz, kendi dengesiyle".into() },
             Field::Mode => upper(&format!("{} · {}", sim.bodies[c.body].title, if c.mode == Mode::Champion { "şampiyon tekrarı".into() } else { sim.bodies[c.body].skills.get(c.skill).map_or(String::new(), |s| s.title.clone()) })),
             Field::SpeedT => if c.paused { "DURDU".into() } else if ui.speed != 1.0 { format!("×{}", num(ui.speed, if ui.speed < 0.3 { 2 } else if ui.speed < 1.0 { 1 } else { 0 })) } else { String::new() },
             Field::Clock => format!("{} / {} sn", num(c.time, 1), num(c.duration, 0)),
-            Field::Alive => if c.creatures.len() > 1 { format!("ayakta {} / {}", c.creatures.iter().filter(|x| x.alive).count(), c.creatures.len()) } else if c.support > 0.01 { format!("destek %{}", num(c.support * 100.0, 0)) } else { "desteksiz".into() },
+            Field::Alive => if c.creatures.len() > 1 { format!("ayakta {} / {}", c.creatures.iter().filter(|x| x.alive).count(), c.creatures.len()) } else if c.creatures.first().is_some_and(|x| !x.alive) { "düştü".into() } else { "ayakta".into() },
             Field::Record => pr.champion.as_ref().map_or("henüz rekor yok".into(), |x| format!("rekor {} {u}", num(x.value, 1))),
-            Field::RecordBy => pr.champion.as_ref().map_or(String::new(), |x| format!("#{} · {}. nesil{}", x.id, x.generation, if x.unsupported { "" } else { " · destekli" })),
+            Field::RecordBy => pr.champion.as_ref().map_or(String::new(), |x| format!("{}. nesil{}", x.generation, if x.unsupported { "" } else { " · destekli" })),
             Field::Name(i) => top.get(i).map_or(String::new(), |&k| name(k)),
             Field::Val(i) => top.get(i).map_or(String::new(), |&k| format!("{} {u}", num(c.creatures[k].value, 1))),
             Field::Spikes => fo.map_or("–".into(), |f| big(f.spikes)), Field::Synops => fo.map_or("–".into(), |f| big(f.synops)),
@@ -401,16 +473,17 @@ fn tag(sim: Res<Sim>, ui: Res<Ui>, cam: Query<(&Camera, &Transform)>, mut q: Que
             let b = sim.body()?;
             let (i, np) = (ui.focus?, b.parts.len());
             let ps = sim.poses.get(i * np..(i + 1) * np)?;
-            let topz = ps.iter().map(|p| p.0.z).fold(-1e9, f32::max);
-            let root = sim.root(i)?;
+            // Sap başa iner; başı adıyla bulunmayan bedende en yüksek parçaya.
+            let head = b.parts.iter().position(|p| p.name == "bas").or_else(|| (0..np).max_by(|&x, &y| ps[x].0.z.total_cmp(&ps[y].0.z)))?;
+            let at = sim_to_bevy(ps[head].0);
             if c.mode == Mode::Turbo { return None; }
             let (cam, tf) = cam.iter().next()?;
-            cam.world_to_viewport(&GlobalTransform::from(*tf), Vec3::new(root.x, topz + 0.34, root.z)).ok()
+            cam.world_to_viewport(&GlobalTransform::from(*tf), at + Vec3::Y * (0.10 + 0.16 * b.parts[0].rest.pos[2])).ok()
         })();
         match at {
             Some(p) => { let w = cn.size().x * cn.inverse_scale_factor() ; 
                 // Dönüşümle taşınır: her karede yerleşim hesabı yapılmaz.
-                let t = Val2::px(((p.x / s.0) - w * 0.5).round(), (p.y / s.0 - 30.0).round());
+                let t = Val2::px(((p.x / s.0) - w * 0.5).round(), (p.y / s.0 - STEM - 40.0).round());
                 if n.translation != t { n.translation = t; }
                 if *v != Visibility::Inherited { *v = Visibility::Inherited; }
              }

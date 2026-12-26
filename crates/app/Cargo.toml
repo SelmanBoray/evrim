@@ -16,6 +16,7 @@ wayland = ["bevy/wayland"]
 
 [dependencies]
 evrim-kontrat = { path = "../kontrat" }
+evrim-core.workspace = true
 bytemuck = "1"
 ab_glyph = "0.2"
 roxmltree = { version = "0.21", optional = true }

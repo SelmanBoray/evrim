@@ -21,7 +21,7 @@ pub struct Skins { slots: Vec<Slot>, pub inv: Vec<Vec<(Vec3, Quat)>>, half: Vec<
 #[derive(Resource)]
 struct HerdGpu { data: Handle<ShaderBuffer>, mat: Handle<SkinMaterial>, scratch: Vec<[f32; 4]> }
 #[derive(Component)]
-pub struct Beast { pub i: usize, lod: usize, body: usize }
+pub struct Beast { pub i: usize, lod: usize, body: usize, hid: bool }
 
 pub struct HerdPlugin;
 impl Plugin for HerdPlugin {
@@ -82,7 +82,7 @@ fn update(
     let ready = match &skins.slots[body] { Slot::Ready(h) => Some(h), _ => None };
     if let Some(h) = ready {
         for i in have..n {
-            commands.spawn((Beast { i, lod: 2, body }, Mesh3d(h[2].clone()), MeshMaterial3d(gpu.mat.clone()), MeshTag::new(i as u32), Transform::default(), Visibility::Hidden, NoAutoAabb,
+            commands.spawn((Beast { i, lod: 2, body, hid: false }, Mesh3d(h[2].clone()), MeshMaterial3d(gpu.mat.clone()), MeshTag::new(i as u32), Transform::default(), Visibility::Hidden, NoAutoAabb,
                 Aabb { center: Vec3::ZERO.into(), half_extents: skins.half[body].into() }));
         }
     }
@@ -90,6 +90,7 @@ fn update(
     if sim.poses.len() < n * np { return; }
     let eye = cam.iter().next().map_or(Vec3::ZERO, |t| t.translation());
     let near = quality.lod_near();
+    let star = ui.focus.and_then(|i| sim.root(i)).filter(|_| !ui.menu);
     for (e, mut b, mut t, mut m, mut vis) in &mut beasts {
         if b.i >= n || ready.is_none() {
             if *vis != Visibility::Hidden { *vis = Visibility::Hidden; }
@@ -98,6 +99,13 @@ fn update(
         }
         let root = sim_to_bevy(sim.poses[b.i * np].0);
         t.translation = root;
+        // Kamera ile izlenen yaratığın arasına giren gizlenir (sayımda durur); eşik iki değerli ki yanıp sönmesin.
+        b.hid = star.is_some_and(|s| Some(b.i) != ui.focus && {
+            let (to, r) = (s - eye, root - eye);
+            let t = r.dot(to) / to.length_squared().max(1e-6);
+            let k = if b.hid { 1.25 } else { 1.0 };
+            t < 0.92 && (r - to * t.clamp(0.0, 1.0)).length() < k * skins.half[body].x * 0.62 * (0.35 + 0.65 * t.clamp(0.0, 1.0)).max(0.5)
+        });
         let d = eye.distance(root) * if Some(b.i) == ui.focus { 0.7 } else { 1.0 };
         // Eşiklerde titremeyi önlemek için histerezis.
         let k = |lim: f32, l: usize| if b.lod > l { d > lim * 0.9 } else { d > lim };
@@ -107,7 +115,8 @@ fn update(
             b.lod = lod; b.body = body;
             m.0 = ready.unwrap()[lod].clone();
         }
-        if *vis != Visibility::Inherited { *vis = Visibility::Inherited; }
+        let want = if b.hid { Visibility::Hidden } else { Visibility::Inherited };
+        if *vis != want { *vis = want; }
     }
     // Tampon: [parça sayısı], sonra yaratık başına [renk + durum] ve parça başına (kuaternion, öteleme).
     let g = &mut *gpu;

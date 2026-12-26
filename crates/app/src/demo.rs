@@ -37,7 +37,7 @@ impl Builder {
         self.rel.push(Quat::IDENTITY);
         self.swing.push(vec![Swing { axis: Vec3::Y, bias: sw.0, amp: sw.1, phase: sw.2, bend: sw.3 }]);
         if parent.is_some() && !title.is_empty() {
-            self.joints.push(Joint { name: name.into(), title: title.into(), side, part: i, range: [-1.5, 1.5], torque: 60.0 });
+            self.joints.push(Joint { name: name.into(), title: title.into(), side, part: i, range: [-1.5, 1.5], torque: 60.0, neurons: (0, None) });
         }
         i
     }
@@ -49,8 +49,9 @@ impl Builder {
         let r = self.part(&format!("{name}_sag"), title, Some(parent[1]), Side::Right, [off[0], -off[1], off[2]], mir, (sw.0, sw.1, sw.2 + PI, sw.3));
         [l, r]
     }
-    fn finish(self, key: &str, title: &str, blurb: &str, contacts: &[&str], freq: f32, speed: f32) -> Plan {
+    fn finish(mut self, key: &str, title: &str, blurb: &str, contacts: &[&str], freq: f32, speed: f32) -> Plan {
         let j = self.joints.len();
+        for (i, x) in self.joints.iter_mut().enumerate() { x.neurons = (48 + i * 2, Some(49 + i * 2)); }
         let inputs = j * 4 + 6 + contacts.len();
         let groups = [("halka", 16), ("ara", 32), ("motor", j * 2)];
         let mut start = inputs;
@@ -184,7 +185,7 @@ fn mjcf(dir: &str, key: &str, freq: f32, speed: f32) -> Option<Plan> {
                 "omuz_yana" => (0.10, 0.0, 0.0, false), "bel_donme" => (0.0, 0.10, 0.0, false), "bel_one" => (0.05, 0.02, 0.0, false), "parmak" => (0.0, 0.2, 1.2, true),
                 _ => (0.0, 0.10 * (r[1] - r[0]), i as f32 * 1.3, false),
             };
-            b.joints.push(Joint { name: jn.into(), title: title(&format!("eklem:{jn}")), side, part: i, range: [r[0], r[1]], torque: 80.0 });
+            if doc.descendants().any(|a| a.attribute("joint") == Some(jn) && a.attribute("kp").or(a.attribute("ctrlrange")).or(a.attribute("class")).is_some() && !a.has_tag_name("joint")) { b.joints.push(Joint { name: jn.into(), title: title(&format!("eklem:{jn}")), side, part: i, range: [r[0], r[1]], torque: 80.0, neurons: (0, None) }); }
             Swing { axis: v3(nums(j, "axis")).normalize_or(Vec3::Y), bias, amp, phase: phase + if side == Side::Middle { 0.0 } else { flip }, bend }
         }).collect();
         b.parts.push(Part { name, parent, side, rest: pose(w.0, w.1), mass: 1.0, shapes });
@@ -386,7 +387,7 @@ impl Engine for Demo {
             contacts: (0..b.contacts.len()).map(|i| (ph + i as f32 * PI).sin() > 0.0).collect(),
             spikes: self.spikes, synops: self.synops, energy_uj: self.synops as f32 * 23.6e-6 + self.spikes as f32 * 81e-6, rate_hz: 16.0,
         });
-        Some(Arc::new(Snapshot {
+        Some(Arc::new(Snapshot { clock: self.tick as f64 * TICK as f64,
             run: self.run, mode: self.mode, body: self.body, skill: 0, generation: self.gen_ as u32 + 1, time, duration: DUR, paused: self.paused,
             creatures: if self.mode == Mode::Idle { vec![] } else { self.herd.iter().map(|f| f.c).collect() }, poses, focus,
             gens_per_s: if self.mode == Mode::Turbo { 1.4 } else { 0.0 }, support: 0.0,
