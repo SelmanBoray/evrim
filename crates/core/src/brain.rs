@@ -9,9 +9,10 @@
 //! * Nöronlar arasında yalnız 0/1 atım dolaşır. Sürekli sayılar yalnız çipin dışında, sınırdadır.
 //!
 //! Nöron sırası: girdi | tempo, halka, ara (gizli) | motor (çıktı). Tempo nöronu öngerilimle dolar, her
-//! atımı halkadaki jetonu bir ileri taşır: 16 atım bir adım devridir. Motor dinlenmede 1/OUT_DIV
-//! sıklığında atar (0 komutu); susma -1, iki katı +1.
+//! atımı halkadaki jetonu bir ileri taşır: 16 atım bir adım devridir. Motor dinlenmede 8 tikte bir
+//! atar (0 komutu); susma -1, iki katı +1.
 use crate::rng::Rng;
+
 
 pub const TICK_MS: f64 = 2.0;
 /// Kontrol adımı başına 25/3 tik (60 Hz × 2 ms): 8, 8, 9, ...
@@ -32,12 +33,32 @@ pub const UPDATE_J: f64 = 81e-12;
 pub const RING: usize = 16;
 pub const THETA: i32 = 1024 << 6;
 const IN_DIV: i32 = 2;
-const OUT_DIV: f64 = 8.0;
 const OUT_REST: i32 = 1500;
 const BIAS_SHIFT: i32 = 3;
 const RING_EXP: i32 = 9;
 const W_STEP: i32 = 77;
-const TRACE: f64 = 0.5;
+
+/// İlk beyinlerin ağırlıkları yayılımın bu katıdır: gövde kendi duruşuyla ayakta başlar, adım oradan evrilir.
+/// Büyük ağırlıklı rastgele beyin bir saniyede düşer ve seçilime gösterecek bir şeyi olmaz.
+const INIT: f64 = 0.3;
+
+/// Nöron kuralları dışında kalan, beynin sınırındaki seçimler.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Plan {
+    /// Kanal başına aynı girdiyi alan motor nöronu sayısı ve öngerilimlerinin yayılımı: tek nöronun atım
+    /// aralığı tam sayı tik olduğundan basamaklıdır; hafif farklı nöronların ortalaması ince ayarlanır.
+    pub pool: usize, pub spread: f64,
+    /// Çözücü süzgecinin bir kontrol adımındaki payı.
+    pub trace: f64,
+    /// Halka aynada yarım devir ileri mi (iki yan ters evrede). Değilse iki yan aynı anda.
+    pub half_turn: bool,
+    /// Halkanın doğal hızı (Hz) verilirse tempo onun yarısı ile bir buçuk katı arasında evrilir.
+    pub hz: Option<f64>,
+    /// Baştaki bu kadar algı, işaretli bir büyüklüğün + ve - kanal çiftleridir.
+    pub pairs: usize,
+}
+/// Python uygulamasının planı: beynin bit bit kanıtı bununla koşar.
+pub const CLASSIC: Plan = Plan { pool: 1, spread: 0.0, trace: 0.5, half_turn: true, hz: None, pairs: 0 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum G { In, Tempo, Ring, Inter, Out }
@@ -73,7 +94,8 @@ pub struct Gene { pub pre: Option<G>, pub post: G, pub lo: i16, pub hi: i16, pub
 /// halkada ayna yarım devir ileridir: iki yan aynı işi ters evrede yapar.
 #[derive(Clone, Debug)]
 pub struct Layout {
-    pub n_in: usize, pub inter: usize, pub n_out: usize, pub mirrored: bool,
+    /// n_out: çıktı kanalı; kanal başına plan.pool nöron vardır.
+    pub n_in: usize, pub inter: usize, pub n_out: usize, pub mirrored: bool, pub plan: Plan,
     pub twin: Vec<usize>, pub genes: Vec<Gene>,
     /// [hedef * n_pre + kaynak] ve [hedef] -> gen, usize::MAX: yok
     gmap: Vec<usize>, bmap: Vec<usize>,
@@ -83,7 +105,8 @@ pub struct Layout {
 const NONE: usize = usize::MAX;
 
 impl Layout {
-    pub fn new(twin_in: &[usize], twin_out: &[usize], inter: usize) -> Layout {
+    pub fn new(twin_in: &[usize], twin_out: &[usize], inter: usize) -> Layout { Self::with(twin_in, twin_out, inter, CLASSIC) }
+    pub fn with(twin_in: &[usize], twin_out: &[usize], inter: usize, plan: Plan) -> Layout {
         let (n_in, n_out, nh) = (twin_in.len(), twin_out.len(), 1 + RING + inter);
         let (n, n_pre, n_post) = (n_in + nh + n_out, n_in + nh, nh + n_out);
         let mirrored = twin_out.iter().enumerate().any(|(i, &t)| i != t);
@@ -91,12 +114,12 @@ impl Layout {
         let mut twin: Vec<usize> = (0..n).collect();
         if mirrored {
             twin[..n_in].copy_from_slice(twin_in);
-            for i in 0..RING { twin[ring + i] = ring + (i + RING / 2) % RING; }
+            for i in 0..RING { twin[ring + i] = ring + (i + if plan.half_turn { RING / 2 } else { 0 }) % RING; }
             for i in 0..inter { twin[int + i] = int + (i + inter / 2) % inter; }
             for i in 0..n_out { twin[out + i] = out + twin_out[i]; }
         }
         let bias = |post: G| match post {
-            G::Tempo => (tempo_gene(0.4) as i16, tempo_gene(4.0) as i16, 100.0),
+            G::Tempo => { let (lo, hi) = plan.hz.map_or((0.4, 4.0), |f| (0.5 * f, 1.5 * f)); (tempo_gene(lo) as i16, tempo_gene(hi) as i16, 100.0) }
             G::Inter => (-2000, 2000, 400.0),
             _ => (-2500, 2500, 250.0),
         };
@@ -124,24 +147,55 @@ impl Layout {
             genes.push(Gene { pre: None, post: g, lo, hi, spread, density: 1.0 });
             blocks.push((start, genes.len()));
         }
-        Layout { n_in, inter, n_out, mirrored, twin, genes, gmap, bmap, blocks }
+        Layout { n_in, inter, n_out, mirrored, plan, twin, genes, gmap, bmap, blocks }
     }
     pub fn size(&self) -> usize { self.genes.len() }
     pub fn n_hid(&self) -> usize { 1 + RING + self.inter }
-    pub fn neurons(&self) -> usize { self.n_hid() + self.n_out }
+    pub fn neurons(&self) -> usize { self.n_hid() + self.n_out * self.plan.pool }
     pub fn tempo(&self) -> usize { self.bmap[0] }
     pub fn valid(&self, g: &[i16]) -> bool { g.len() == self.size() && g.iter().zip(&self.genes).all(|(x, k)| (k.lo..=k.hi).contains(x)) }
     pub fn round(&self, x: &[f32]) -> Vec<i16> { x.iter().zip(&self.genes).map(|(x, k)| x.round_ties_even().clamp(k.lo as f32, k.hi as f32) as i16).collect() }
+    /// Gürültüye beynin yapısını verir, büyüklüğünü değiştirmez: halkada komşu evreler benzer (yumuşak hareket),
+    /// bir algının + ve - kanalları çoğunlukla ters (işaretli, doğrusal refleks) oynar.
+    pub fn shape(&self, e: &mut [f32]) {
+        let (wide, anti) = (2.5f32, 0.9f32);
+        for &(from, to) in &self.blocks {
+            let kind = |i: usize| self.genes[i].pre;
+            {
+                let ring: Vec<usize> = (from..to).filter(|i| kind(*i) == Some(G::Ring)).collect();
+                let (n, old) = (ring.len(), ring.iter().map(|i| e[*i]).collect::<Vec<_>>());
+                let k: Vec<f32> = (0..n).map(|d| { let d = d.min(n - d) as f32; (-0.5 * (d / wide) * (d / wide)).exp() }).collect();
+                let norm = k.iter().map(|x| x * x).sum::<f32>().sqrt();
+                for (a, i) in ring.iter().enumerate() { e[*i] = (0..n).map(|b| k[(a + n - b) % n] * old[b]).sum::<f32>() / norm; }
+            }
+            // yan eşi olan hedefte bütün algılar sırayla durur; orta hat hedefinde işaretliler teke iner
+            if kind(from + 2 * self.plan.pairs) == Some(G::In) && self.senses(from, to) == self.n_in {
+                for p in 0..self.plan.pairs { let (a, b) = (from + 2 * p, from + 2 * p + 1); e[b] = -anti * e[a] + (1.0 - anti * anti).sqrt() * e[b]; }
+            }
+        }
+    }
+    fn senses(&self, from: usize, to: usize) -> usize { (from..to).filter(|i| self.genes[*i].pre == Some(G::In)).count() }
     /// Rastgele seyrek beyin; tek bir kazanç, sakinden taşkına çeşitlilik verir.
     pub fn random(&self, rng: &mut Rng) -> Vec<i16> {
-        let gain = (0.4 * rng.normal()).exp();
-        let mut x: Vec<f32> = self.genes.iter().map(|k| {
-            let v = rng.normal() * k.spread as f64 * if k.pre.is_some() { gain } else { 1.0 };
-            if rng.chance(k.density as f64) { v as f32 } else { 0.0 }
+        let gain = INIT * (0.4 * rng.normal()).exp();
+        let mut e: Vec<f32> = self.genes.iter().map(|_| rng.normal() as f32).collect();
+        self.shape(&mut e);
+        let mut x: Vec<f32> = self.genes.iter().zip(&e).map(|(k, e)| {
+            let v = *e as f64 * k.spread as f64 * if k.pre.is_some() { gain } else { INIT };
+            if k.pre == Some(G::Ring) || rng.chance(k.density as f64) { v as f32 } else { 0.0 }
         }).collect();
-        x[self.tempo()] = tempo_gene(rng.range(0.7f64.ln(), 3f64.ln()).exp()) as f32;
+        let (lo, hi) = self.plan.hz.map_or((0.7, 3.0), |f| (0.7 * f, 1.4 * f));
+        x[self.tempo()] = tempo_gene(rng.range(lo.ln(), hi.ln()).exp()) as f32;
         self.round(&x)
     }
+}
+
+/// Girdisiz motor nöronunun atım aralığı (tik): bir tik dinlenir, sonra eşiği aşana dek dolar.
+fn rest_period(mantissa: i32) -> f64 {
+    let (_, dv, rest) = neuron(G::Out);
+    let (mut v, mut n) = (0, 0);
+    while v <= THETA { v = decay(v, 4096 - dv) + (mantissa << BIAS_SHIFT); n += 1; if n > 1000 { break; } }
+    (n + rest) as f64
 }
 
 /// Bir beynin çipteki sabitleri ve durumu. Durum yalnız tamsayıdır.
@@ -155,7 +209,7 @@ pub struct Brain {
     /// Önceki tikte atan kaynaklar.
     events: Vec<u32>,
     pub trace: Vec<f64>, pub out: Vec<f64>,
-    step_no: u64,
+    step_no: u64, pool: usize, decode: f64, trace_rate: f64,
     count: Vec<u32>,
     pub n_syn: usize, pub spikes: u64, pub body_spikes: u64, pub synops: u64, pub ticks: u64,
     due: u64,
@@ -166,10 +220,12 @@ impl Brain {
         assert!(l.valid(genome), "genom bu beynin sınırlarına uymuyor");
         let (ni, nh, np) = (l.n_in, l.n_hid(), l.neurons());
         let n_pre = ni + nh;
+        let pool = l.plan.pool;
+        let channel = |n: usize| if n < nh { n } else { nh + (n - nh) / pool };          // nöron -> gen haritasındaki hedef
         let group = |n: usize| if n < ni { G::In } else if n == ni { G::Tempo } else if n <= ni + RING { G::Ring } else if n < n_pre { G::Inter } else { G::Out };
         let mut w = vec![0i32; n_pre * np];
         for post in 0..np { for pre in 0..n_pre {
-            let g = l.gmap[post * n_pre + pre];
+            let g = l.gmap[channel(post) * n_pre + pre];
             if g != NONE { w[pre * np + post] = genome[g] as i32; }
         } }
         for a in 0..RING {
@@ -180,15 +236,18 @@ impl Brain {
         let fan_out: Vec<u32> = (0..n_pre).map(|p| w[p * np..][..np].iter().filter(|x| **x != 0).count() as u32).collect();
         for pre in 0..n_pre { for post in 0..np { w[pre * np + post] <<= exponent(group(pre), group(ni + post)); } }
         let k: Vec<_> = (0..np).map(|n| neuron(group(ni + n))).collect();
+        let rest: Vec<i32> = (0..pool).map(|k| (OUT_REST as f64 * (1.0 + l.plan.spread * ((2 * k + 1) as f64 / pool as f64 - 1.0))).round() as i32).collect();
         let bias = (0..np).map(|n| {
-            let m = if l.bmap[n] == NONE { 0 } else { genome[l.bmap[n]] as i32 } + if n >= nh { OUT_REST } else { 0 };
+            let c = channel(n);
+            let m = if l.bmap[c] == NONE { 0 } else { genome[l.bmap[c]] as i32 } + if n >= nh { rest[(n - nh) % pool] } else { 0 };
             m.clamp(-BIAS_MAX, BIAS_MAX) << BIAS_SHIFT
         }).collect();
         let mut b = Brain {
             n_in: ni, n_hid: nh, n_out: l.n_out, charge: w, n_syn: fan_out.iter().sum::<u32>() as usize, fan_out, bias,
             keep_u: k.iter().map(|k| 4096 - k.0).collect(), keep_v: k.iter().map(|k| 4096 - k.1).collect(), ref_len: k.iter().map(|k| k.2).collect(),
             v_in: vec![0; ni], drive: vec![0; ni], u: vec![0; np], v: vec![0; np], refr: vec![0; np], fired: vec![0; np], events: Vec::with_capacity(n_pre),
-            trace: vec![1.0; l.n_out], out: vec![0.0; l.n_out], step_no: 0, count: vec![0; ni + np],
+            trace: vec![1.0; l.n_out], out: vec![0.0; l.n_out], step_no: 0, pool, trace_rate: l.plan.trace,
+            decode: pool as f64 / rest.iter().map(|m| 1.0 / rest_period(*m)).sum::<f64>(), count: vec![0; ni + np],
             spikes: 0, body_spikes: 0, synops: 0, ticks: 0, due: 0,
         };
         b.reset();
@@ -233,17 +292,18 @@ impl Brain {
         self.body_spikes += total(&self.count[ni..]);
         self.ticks += t;
         for i in 0..self.n_out {                                 // çözücü: atım sıklığı / dinlenme sıklığı izi
-            self.trace[i] += TRACE * (self.count[n_pre + i] as f64 * (OUT_DIV / t as f64) - self.trace[i]);
+            let spikes = self.count[n_pre + i * self.pool..][..self.pool].iter().sum::<u32>() as f64;
+            self.trace[i] += self.trace_rate * (spikes * (self.decode / (t as f64 * self.pool as f64)) - self.trace[i]);
             self.out[i] = (self.trace[i] - 1.0).clamp(-1.0, 1.0);
         }
         &self.out
     }
-    pub fn rate_hz(&self) -> f64 { self.body_spikes as f64 / (self.ticks.max(1) as f64 * TICK_MS / 1000.0 * (self.n_hid + self.n_out) as f64) }
+    pub fn rate_hz(&self) -> f64 { self.body_spikes as f64 / (self.ticks.max(1) as f64 * TICK_MS / 1000.0 * (self.n_hid + self.n_out * self.pool) as f64) }
     /// Tahmin: yalnız sinaps işlemi ve nöron güncellemesi.
-    pub fn energy_j(&self) -> f64 { self.synops as f64 * SYNOP_J + (self.ticks * (self.n_hid + self.n_out) as u64) as f64 * UPDATE_J }
+    pub fn energy_j(&self) -> f64 { self.synops as f64 * SYNOP_J + (self.ticks * (self.n_hid + self.n_out * self.pool) as u64) as f64 * UPDATE_J }
     /// Beynin sığması için gereken çekirdek sayısı.
     pub fn cores(&self) -> usize {
-        (self.n_hid + self.n_out).div_ceil(CORE_NEURONS).max((self.n_syn * SYN_BYTES).div_ceil(CORE_SYN_BYTES)).max((self.n_in + self.n_hid).div_ceil(CORE_AXONS))
+        (self.n_hid + self.n_out * self.pool).div_ceil(CORE_NEURONS).max((self.n_syn * SYN_BYTES).div_ceil(CORE_SYN_BYTES)).max((self.n_in + self.n_hid).div_ceil(CORE_AXONS))
     }
 }
 

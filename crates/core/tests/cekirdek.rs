@@ -52,6 +52,20 @@ fn evolution_repeats_and_continues_from_a_save() {
 }
 
 #[test]
+fn equal_scores_do_not_move_the_family() {
+    let (body, task) = (Arc::new(body::stand_in(false)), TASKS[0]);
+    for families in [1, 16] {
+        let mut p = Population::new(&body.layout, 3, Tuning { families, ..Tuning::default() }, 0.0);
+        p.generation = 41;                                       // sınavsız bir nesil
+        let (born, before) = (p.newborns(&body.layout), p.families.clone());
+        let out: Vec<Outcome> = (0..POP).map(|i| Outcome { value: i as f64, score: 1.0, ..Outcome::default() }).collect();
+        p.evolve(&body, task, &born, &out);
+        assert!(p.families.iter().zip(&before).all(|(a, b)| a.mean == b.mean));
+        assert_eq!(p.progress.stats[0].best, (POP - 1) as f32);     // en uzağa giden, en puanlı değil
+    }
+}
+
+#[test]
 fn mirrored_creature_walks_the_mirrored_way() {
     // aynalı beyin + aynalı gövde: yan sapması olmayan koşulda halka fazı dışında simetrik algı tablosu
     let b = body::stand_in(false);

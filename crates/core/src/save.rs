@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const MAGIC: &[u8; 8] = b"EVRIM3D1";
+const MAGIC: &[u8; 8] = b"EVRIM3D2";
 fn sha(parts: &[&[u8]]) -> [u8; 32] { let mut h = Sha256::new(); for p in parts { h.update((p.len() as u64).to_le_bytes()); h.update(p); } h.finalize().into() }
 
 /// Kuralların kimliği: gövde dosyası, görev kuralları ve iki sabit beynin kısa koşusu. Koşu; beyin, algı,
@@ -26,8 +26,12 @@ pub fn fingerprint(body: &Arc<Body>, task: &dyn Task) -> [u8; 32] {
         let o = w.outcome(task);
         for x in [o.value, o.score] { probe.extend(((x * 1e4).round() as i64).to_le_bytes()); }
     }
-    let genes: Vec<u8> = l.genes.iter().flat_map(|g| [g.lo.to_le_bytes(), g.hi.to_le_bytes(), (g.spread as i16).to_le_bytes()].concat()).collect();
-    sha(&[MAGIC, b"mujoco 4.2.0", body.xml.as_bytes(), task.rules().as_bytes(), &genes, &probe])
+    let genes: Vec<u8> = l.genes.iter().flat_map(|g| [g.lo.to_le_bytes(), g.hi.to_le_bytes(), ((g.spread * 16.0) as i16).to_le_bytes(), ((g.density * 1e4) as i16).to_le_bytes()].concat()).collect();
+    // gürültünün biçimi koşuya girmez, ayrıca örneklenir
+    let mut e: Vec<f32> = (0..l.size()).map(|_| r.normal() as f32).collect();
+    l.shape(&mut e);
+    let shape: Vec<u8> = e.iter().flat_map(|x| ((x * 1e3).round() as i32).to_le_bytes()).collect();
+    sha(&[MAGIC, format!("{:?}", l.plan).as_bytes(), &shape, b"mujoco 4.2.0", body.xml.as_bytes(), task.rules().as_bytes(), &genes, &probe])
 }
 
 pub fn path(dir: &Path, body: &str, skill: &str) -> PathBuf { dir.join(format!("{body}-{skill}.evrim")) }
@@ -57,14 +61,14 @@ impl<'a> R<'a> {
 pub fn write(p: &Path, id: &[u8; 32], pop: &Population) -> std::io::Result<()> {
     let mut w = W(vec![]);
     w.0.extend(MAGIC); w.0.extend(id);
-    w.u(pop.seed); w.u(pop.generation as u64); w.u(pop.support.to_bits());
+    w.u(pop.seed); w.u(pop.generation as u64); w.u(pop.support.to_bits()); w.u(pop.since as u64); w.f(pop.reached);
     let t = pop.tuning;
     w.fs(&[t.sigma, t.lr, t.momentum, t.families as f32]);
     w.u(pop.families.len() as u64);
     for f in &pop.families { w.u(f.id as u64); w.f(f.score); w.fs(&f.mean); w.fs(&f.speed); }
     w.u(pop.best.is_some() as u64);
     if let Some(b) = &pop.best {
-        w.u(b.info.id); w.u(b.info.generation as u64); w.fs(&[b.info.value, b.support]);
+        w.u(b.info.id); w.u(b.info.generation as u64); w.fs(&[b.info.value, b.support, b.mark]);
         w.u(b.genome.len() as u64); for g in &b.genome { w.0.extend(g.to_le_bytes()) }
     }
     w.u(pop.progress.stats.len() as u64);
@@ -87,6 +91,7 @@ pub fn read(p: &Path, id: &[u8; 32], body: &Body) -> Option<Population> {
     let mut r = R(data);
     if r.take(8)? != MAGIC || r.take(32)? != id { return None; }
     let (seed, generation, support) = (r.u()?, r.u()? as u32, f64::from_bits(r.u()?));
+    let (since, reached) = (r.u()? as u32, r.f()?);
     let t = r.fs()?;
     let size = body.layout.size();
     let families: Vec<Family> = (0..r.n()?).map(|_| Some(Family { id: r.u()? as u32, score: r.f()?, mean: r.fs()?, speed: r.fs()? })).collect::<Option<_>>()?;
@@ -94,11 +99,11 @@ pub fn read(p: &Path, id: &[u8; 32], body: &Body) -> Option<Population> {
     let best = if r.u()? == 1 {
         let (id, generation, v) = (r.u()?, r.u()? as u32, r.fs()?);
         let genome: Vec<i16> = (0..r.n()?).map(|_| Some(i16::from_le_bytes(r.take(2)?.try_into().ok()?))).collect::<Option<_>>()?;
-        if v.len() != 2 || !body.layout.valid(&genome) { return None; }
-        Some(Best { info: Champion { id, generation, value: v[0], unsupported: v[1] == 0.0 }, genome, support: v[1] })
+        if v.len() != 3 || !body.layout.valid(&genome) { return None; }
+        Some(Best { info: Champion { id, generation, value: v[0], unsupported: v[1] == 0.0 }, genome, support: v[1], mark: v[2] })
     } else { None };
     let stats = (0..r.n()?).map(|_| Some(GenStats { generation: r.u()? as u32, alive: r.u()? as u32, families: r.u()? as u32, best: r.f()?, mean: r.f()?, rate_hz: r.f()? })).collect::<Option<_>>()?;
     let notes = (0..r.n()?).map(|_| { let g = r.u()? as u32; let n = r.n()?; Some((g, String::from_utf8(r.take(n)?.into()).ok()?)) }).collect::<Option<_>>()?;
-    Some(Population { seed, generation, support, tuning: Tuning { sigma: t[0], lr: t[1], momentum: t[2], families: t[3] as usize }, families,
+    Some(Population { seed, generation, support, tuning: Tuning { sigma: t[0], lr: t[1], momentum: t[2], families: t[3] as usize }, families, since, reached,
         progress: Progress { stats, champion: best.as_ref().map(|b| b.info.clone()), notes }, best })
 }
